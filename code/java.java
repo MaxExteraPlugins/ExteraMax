@@ -636,9 +636,9 @@ public class Main {
         }
     }
 
-    public static final String VERSION = "1.2.47";
+    public static final String VERSION = "1.2.48";
 
-    public static final int VERSION_CODE = 167;
+    public static final int VERSION_CODE = 168;
 
     private static final java.util.concurrent.ExecutorService BG_EXEC = java.util.concurrent.Executors.newCachedThreadPool();
 
@@ -6664,6 +6664,85 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                 Main.err("getAllDeletedByDialog", new Exception(t));
             }
             return result;
+        }
+
+        public String exportAllDeletedJson() {
+            JSONArray arr = new JSONArray();
+            try {
+                Cursor c = this.helper.getReadableDatabase().rawQuery("SELECT did, mid, ts, data, attachment_saved FROM deleted_keys", null);
+                if (c != null) {
+                    while (c.moveToNext()) {
+                        JSONArray row = new JSONArray();
+                        row.put(c.getLong(0));
+                        row.put(c.getInt(1));
+                        row.put(c.getLong(2));
+                        row.put(c.isNull(3) ? "" : c.getString(3));
+                        row.put(c.getInt(4));
+                        arr.put(row);
+                    }
+                    c.close();
+                }
+            } catch (Throwable t) {
+                Main.err("exportDel", new Exception(t));
+            }
+            return arr.toString();
+        }
+
+        public int importAllDeletedJson(String jsonStr) {
+            if (jsonStr == null || jsonStr.isEmpty()) return 0;
+            int count = 0;
+            SQLiteDatabase d = null;
+            try {
+                JSONArray arr = new JSONArray(jsonStr);
+                d = this.helper.getWritableDatabase();
+                d.beginTransaction();
+                SQLiteStatement ins = d.compileStatement("INSERT OR IGNORE INTO deleted_keys(did,mid,ts,data,attachment_saved) VALUES(?,?,?,?,?)");
+                SQLiteStatement upd = d.compileStatement("UPDATE deleted_keys SET data=? WHERE did=? AND mid=? AND (data IS NULL OR data='' OR data='[deleted]')");
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONArray row = arr.optJSONArray(i);
+                    if (row == null || row.length() < 2) continue;
+                    long did = row.optLong(0, 0L);
+                    int mid = row.optInt(1, 0);
+                    if (did == 0L || mid <= 0) continue;
+                    long ts = row.length() > 2 ? row.optLong(2, 0L) : 0L;
+                    String data = row.length() > 3 ? row.optString(3, "") : "";
+                    int att = row.length() > 4 ? row.optInt(4, 0) : 0;
+                    if (ts <= 0L) ts = System.currentTimeMillis() / 1000L;
+                    ins.clearBindings();
+                    ins.bindLong(1, did);
+                    ins.bindLong(2, mid);
+                    ins.bindLong(3, ts);
+                    ins.bindString(4, data != null ? data : "");
+                    ins.bindLong(5, att);
+                    ins.executeInsert();
+                    if (data != null && !data.isEmpty() && !"[deleted]".equals(data)) {
+                        upd.clearBindings();
+                        upd.bindString(1, data);
+                        upd.bindLong(2, did);
+                        upd.bindLong(3, mid);
+                        upd.executeUpdateDelete();
+                    }
+                    long k = pk(did, mid);
+                    this.rem.add(Long.valueOf(k));
+                    this.remTsCache.put(Long.valueOf(k), Long.valueOf(ts));
+                    Set<Integer> s = Main.deletedStore.get(Long.valueOf(did));
+                    if (s == null) {
+                        s = ConcurrentHashMap.newKeySet();
+                        Set<Integer> prev = Main.deletedStore.putIfAbsent(Long.valueOf(did), s);
+                        if (prev != null) s = prev;
+                    }
+                    s.add(Integer.valueOf(mid));
+                    count++;
+                }
+                d.setTransactionSuccessful();
+            } catch (Throwable t) {
+                Main.err("importDel", new Exception(t));
+            } finally {
+                if (d != null) {
+                    try { d.endTransaction(); } catch (Throwable ignored) {}
+                }
+            }
+            return count;
         }
 
         public void clearAllDeleted() {
@@ -14748,6 +14827,83 @@ private void go() throws Exception {
 
         return db != null ? db.getReadWhitelist() : new ArrayList<>();
 
+    }
+
+    public static String pyExportDeleted() {
+        return db != null ? db.exportAllDeletedJson() : "[]";
+    }
+
+    public static int pyImportDeleted(String jsonStr) {
+        return db != null ? db.importAllDeletedJson(jsonStr) : 0;
+    }
+
+    public static String pyEncryptBackup(String plainText, String password) {
+        try {
+            byte[] raw = plainText.getBytes("UTF-8");
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            java.util.zip.DeflaterOutputStream dos = new java.util.zip.DeflaterOutputStream(baos);
+            dos.write(raw);
+            dos.close();
+            byte[] compressed = baos.toByteArray();
+
+            byte[] salt = new byte[16];
+            byte[] iv = new byte[12];
+            java.security.SecureRandom sr = new java.security.SecureRandom();
+            sr.nextBytes(salt);
+            sr.nextBytes(iv);
+
+            javax.crypto.SecretKeyFactory kf = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            javax.crypto.spec.PBEKeySpec spec = new javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, 120000, 256);
+            byte[] keyBytes = kf.generateSecret(spec).getEncoded();
+            javax.crypto.spec.SecretKeySpec key = new javax.crypto.spec.SecretKeySpec(keyBytes, "AES");
+
+            javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, key, new javax.crypto.spec.GCMParameterSpec(128, iv));
+            byte[] ct = cipher.doFinal(compressed);
+
+            byte[] out = new byte[salt.length + iv.length + ct.length];
+            System.arraycopy(salt, 0, out, 0, salt.length);
+            System.arraycopy(iv, 0, out, salt.length, iv.length);
+            System.arraycopy(ct, 0, out, salt.length + iv.length, ct.length);
+            return android.util.Base64.encodeToString(out, android.util.Base64.NO_WRAP);
+        } catch (Throwable t) {
+            err("encBackup", new Exception(t));
+            return null;
+        }
+    }
+
+    public static String pyDecryptBackup(String b64, String password) {
+        try {
+            byte[] all = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+            if (all == null || all.length < 29) return null;
+            byte[] salt = new byte[16];
+            byte[] iv = new byte[12];
+            byte[] ct = new byte[all.length - 28];
+            System.arraycopy(all, 0, salt, 0, 16);
+            System.arraycopy(all, 16, iv, 0, 12);
+            System.arraycopy(all, 28, ct, 0, ct.length);
+
+            javax.crypto.SecretKeyFactory kf = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            javax.crypto.spec.PBEKeySpec spec = new javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, 120000, 256);
+            byte[] keyBytes = kf.generateSecret(spec).getEncoded();
+            javax.crypto.spec.SecretKeySpec key = new javax.crypto.spec.SecretKeySpec(keyBytes, "AES");
+
+            javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, key, new javax.crypto.spec.GCMParameterSpec(128, iv));
+            byte[] compressed = cipher.doFinal(ct);
+
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            java.util.zip.InflaterInputStream iis = new java.util.zip.InflaterInputStream(new java.io.ByteArrayInputStream(compressed));
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = iis.read(buf)) != -1) {
+                baos.write(buf, 0, n);
+            }
+            iis.close();
+            return new String(baos.toByteArray(), "UTF-8");
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     public static boolean pyAddReadWhitelist(long j) {

@@ -59,7 +59,7 @@ __id__ = "ExteraMax"
 __name__ = "ExteraMax"
 __description__ = "[EN]: Updated version of the «re:extera» plugin («ghost» mode, spy features, message filters, and much more).\n\n[RU]: Обновленная версия плагина «re:extera» (режим «призрака», функции шпиона, фильтры сообщений и многое другое)."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.5.51"
+__version__ = "1.5.53"
 __icon__ = "MaxExteraPluginsStickers/30"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.8.1"
@@ -296,6 +296,21 @@ class L:
         "clear_all_deleted": "Очистить ВСЕ удалёнки", "clear_all_deleted_sub": "Полный сброс базы сохранённых удалённых сообщений",
         "clear_all_deleted_confirm": "Вы уверены, что хотите полностью очистить данные обо ВСЕХ сохранённых удалённых сообщениях во всех чатах? Все удалёнки будут сброшены.", "all_deleted_cleared": "Все сохранённые удалёнки очищены",
         "sync_all_chats": "Синхронизировать все чаты", "sync_all_chats_sub": "Перезагрузить последние сообщения из облака во всех чатах",
+        "export_deleted": "Экспорт базы удалёнок", "export_deleted_sub": "Сохранить удалёнки в .em_delbackup файл",
+        "import_deleted": "Импорт базы удалёнок", "import_deleted_sub": "Выбрать .em_delbackup файл вручную",
+        "del_backup_empty": "База удалёнок пуста",
+        "del_backup_ask_pw": "Задать пароль при экспорте?",
+        "del_backup_ask_pw_msg": "С паролем база будет зашифрована так, что без него её нельзя расшифровать.",
+        "del_backup_with_pw": "С паролем", "del_backup_no_pw": "Без пароля",
+        "del_backup_enter_pw": "Введите пароль", "del_backup_pw_hint": "Пароль",
+        "del_backup_pw_empty": "Пароль не может быть пустым",
+        "del_backup_reenter_pw": "Повторите пароль",
+        "del_backup_pw_warn": "Если вы ввели неверный пароль, то база удалёнок будет некорректно импортирована!",
+        "del_backup_pw_mismatch": "Введены разные пароли, попробуйте снова",
+        "del_backup_confirm": "Импортировать базу удалёнок?",
+        "del_backup_confirm_msg": "Записей к импорту: ",
+        "del_backup_imported": "База удалёнок импортирована",
+        "del_backup_bad_pw_or_file": "Неверный пароль или повреждённый файл",
         "menu_reextera": "MAX re:extera",
         "deleted_list": "Удалённые сообщения", "msg_deleted": "удалено",
         "add": "Добавить", "remove": "Удалить?", "removed": "Удалён",
@@ -472,6 +487,21 @@ class L:
         "clear_all_deleted": "Clear ALL deleted", "clear_all_deleted_sub": "Completely reset saved deleted messages database",
         "clear_all_deleted_confirm": "Are you sure you want to completely clear all saved deleted messages across all chats? All deleted records will be reset.", "all_deleted_cleared": "All saved deleted messages cleared",
         "sync_all_chats": "Sync all chats", "sync_all_chats_sub": "Reload recent messages from cloud across all chats",
+        "export_deleted": "Export deleted database", "export_deleted_sub": "Save deleted messages to .em_delbackup file",
+        "import_deleted": "Import deleted database", "import_deleted_sub": "Select .em_delbackup file manually",
+        "del_backup_empty": "Deleted database is empty",
+        "del_backup_ask_pw": "Set a password for export?",
+        "del_backup_ask_pw_msg": "With a password, the database will be encrypted so it cannot be decrypted without it.",
+        "del_backup_with_pw": "With password", "del_backup_no_pw": "Without password",
+        "del_backup_enter_pw": "Enter password", "del_backup_pw_hint": "Password",
+        "del_backup_pw_empty": "Password cannot be empty",
+        "del_backup_reenter_pw": "Re-enter password",
+        "del_backup_pw_warn": "If you entered an incorrect password, the deleted database will be imported incorrectly!",
+        "del_backup_pw_mismatch": "Passwords do not match, please try again",
+        "del_backup_confirm": "Import deleted database?",
+        "del_backup_confirm_msg": "Records to import: ",
+        "del_backup_imported": "Deleted database imported",
+        "del_backup_bad_pw_or_file": "Incorrect password or corrupted file",
         "menu_reextera": "MAX re:extera",
         "deleted_list": "Deleted messages", "msg_deleted": "deleted",
         "add": "Add", "remove": "Remove?", "removed": "Removed",
@@ -4449,10 +4479,12 @@ class MaxReExteraPlugin(BasePlugin):
                     if "MessageObject" not in str(message.getClass().getName()):
                         return
                     file_name = str(message.getFileName())
-                    if not file_name.endswith(".mre_backup"):
-                        return
-                    param.setResult(True)
-                    run_on_ui_thread(lambda: plugin._handle_backup_file(message))
+                    if file_name.endswith(".mre_backup"):
+                        param.setResult(True)
+                        run_on_ui_thread(lambda: plugin._handle_backup_file(message))
+                    elif file_name.endswith(".em_delbackup"):
+                        param.setResult(True)
+                        run_on_ui_thread(lambda: plugin._handle_del_backup_file(message))
                 except Exception:
                     pass
         try:
@@ -4612,7 +4644,7 @@ class MaxReExteraPlugin(BasePlugin):
             pass
 
     # Bug #6: Manual import via file picker (fallback when auto-detect fails)
-    def _import_from_file_picker(self, _v=None):
+    def _open_backup_file_picker(self, mime, request_code, on_content):
         try:
             frag = get_last_fragment()
             if not frag or not frag.getParentActivity():
@@ -4621,8 +4653,7 @@ class MaxReExteraPlugin(BasePlugin):
             from android.content import Intent
             intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
             intent.addCategory(Intent.CATEGORY_OPENABLE)
-            intent.setType("application/json")
-            REQUEST_CODE = 48272
+            intent.setType(mime)
             def _setup_result_hook():
                 try:
                     Activity = jclass("android.app.Activity")
@@ -4632,7 +4663,7 @@ class MaxReExteraPlugin(BasePlugin):
                                 rc = int(param.args[0])
                                 result_code = int(param.args[1])
                                 data = param.args[2]
-                                if rc != REQUEST_CODE:
+                                if rc != request_code:
                                     return
                                 if result_code != -1 or data is None:
                                     return
@@ -4645,11 +4676,7 @@ class MaxReExteraPlugin(BasePlugin):
                                     if content is None:
                                         BulletinHelper.show_info(L.g("import_error"))
                                         return
-                                    data = json.loads(content)
-                                    if not isinstance(data, dict):
-                                        BulletinHelper.show_info(L.g("import_error"))
-                                        return
-                                    self._show_import_confirm_data(data)
+                                    on_content(content)
                                 except Exception as e:
                                     log(f"[MAX] manual import failed: {e}")
                                     BulletinHelper.show_info(L.g("import_error"))
@@ -4672,9 +4699,21 @@ class MaxReExteraPlugin(BasePlugin):
                 except Exception:
                     pass
             _setup_result_hook()
-            activity.startActivityForResult(intent, REQUEST_CODE)
+            activity.startActivityForResult(intent, request_code)
         except Exception as e:
             log(f"[MAX] manual import picker: {e}")
+
+    def _import_from_file_picker(self, _v=None):
+        def _on_c(content):
+            data = json.loads(content)
+            if not isinstance(data, dict):
+                BulletinHelper.show_info(L.g("import_error"))
+                return
+            self._show_import_confirm_data(data)
+        self._open_backup_file_picker("application/json", 48272, _on_c)
+
+    def _import_deleted_picker(self, _v=None):
+        self._open_backup_file_picker("*/*", 48273, self._process_del_backup_content)
 
     def _refresh_attach_folder_label(self):
         # subtext у Text(...) вычисляется один раз при построении create_settings()
@@ -7908,6 +7947,316 @@ class MaxReExteraPlugin(BasePlugin):
                 run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("export_error")))
         threading.Thread(target=_bg, daemon=True).start()
 
+    def _collect_all_deleted_items(self):
+        merged = {}
+        try:
+            if self.dex and self.dex.loaded:
+                raw = self.dex.call("pyExportDeleted")
+                if raw:
+                    for row in json.loads(str(raw)):
+                        if isinstance(row, list) and len(row) >= 2:
+                            did = int(row[0])
+                            mid = int(row[1])
+                            if did and mid > 0:
+                                ts = int(row[2]) if len(row) > 2 else 0
+                                d = str(row[3] or "") if len(row) > 3 else ""
+                                att = int(row[4]) if len(row) > 4 else 0
+                                merged[(did, mid)] = [did, mid, ts, d, att]
+        except Exception as e:
+            log(f"[MAX] export collect java: {e}")
+        try:
+            if self.vault:
+                conn = self.vault._sync_conn()
+                try:
+                    for did, mid, ts, data in conn.execute("SELECT dialog_id, message_id, timestamp, data FROM removed").fetchall():
+                        did, mid = int(did), int(mid)
+                        if not did or mid <= 0:
+                            continue
+                        k = (did, mid)
+                        ts = int(ts or 0)
+                        d = str(data or "")
+                        if k not in merged:
+                            merged[k] = [did, mid, ts, d, 0]
+                        elif d and not merged[k][3]:
+                            merged[k][3] = d
+                finally:
+                    conn.close()
+        except Exception as e:
+            log(f"[MAX] export collect py: {e}")
+        return list(merged.values())
+
+    def _export_deleted_db(self, _v=None):
+        plugin = self
+        def _bg():
+            items = plugin._collect_all_deleted_items()
+            if not items:
+                run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("del_backup_empty")))
+                return
+            def _ask_pw():
+                try:
+                    frag = get_last_fragment()
+                    if not frag or not frag.getParentActivity():
+                        return
+                    act = frag.getParentActivity()
+                    d = AlertDialogBuilder(act)
+                    d.set_title(L.g("del_backup_ask_pw"))
+                    d.set_message(L.g("del_backup_ask_pw_msg"))
+                    def _with_pw(dlg, w):
+                        dlg.dismiss()
+                        plugin._show_del_export_pw_dialog(items)
+                    def _no_pw(dlg, w):
+                        dlg.dismiss()
+                        plugin._write_and_send_del_backup(items, None)
+                    d.set_positive_button(L.g("del_backup_with_pw"), _with_pw)
+                    d.set_negative_button(L.g("del_backup_no_pw"), _no_pw)
+                    d.set_neutral_button(L.g("cancel"), lambda dlg, w: dlg.dismiss())
+                    d.show()
+                except Exception as e:
+                    log(f"[MAX] del export ask pw: {e}")
+            run_on_ui_thread(_ask_pw)
+        threading.Thread(target=_bg, daemon=True).start()
+
+    def _make_pw_field(self, act):
+        et = EditTextBoldCursor(act)
+        et.setHint(L.g("del_backup_pw_hint"))
+        et.setSingleLine(True)
+        et.setTextSize(16)
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        try:
+            et.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
+            et.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint))
+            et.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText))
+        except Exception:
+            pass
+        wrap = LinearLayout(act)
+        wrap.setOrientation(LinearLayout.VERTICAL)
+        dp = AndroidUtilities.dp
+        wrap.setPadding(dp(20), dp(8), dp(20), dp(4))
+        wrap.addView(et)
+        return et, wrap
+
+    def _show_del_export_pw_dialog(self, items):
+        plugin = self
+        try:
+            frag = get_last_fragment()
+            if not frag or not frag.getParentActivity():
+                return
+            act = frag.getParentActivity()
+            et, wrap = self._make_pw_field(act)
+            d = AlertDialogBuilder(act)
+            d.set_title(L.g("del_backup_enter_pw"))
+            d.set_view(wrap)
+            def _ok(dlg, w):
+                pw = str(et.getText().toString())
+                if not pw:
+                    BulletinHelper.show_info(L.g("del_backup_pw_empty"))
+                    return
+                dlg.dismiss()
+                plugin._write_and_send_del_backup(items, pw)
+            d.set_positive_button(L.g("save"), _ok)
+            d.set_negative_button(L.g("cancel"), lambda dlg, w: dlg.dismiss())
+            d.show()
+        except Exception as e:
+            log(f"[MAX] del export pw dlg: {e}")
+
+    def _write_and_send_del_backup(self, items, password):
+        plugin = self
+        def _bg():
+            try:
+                if password:
+                    if not (plugin.dex and plugin.dex.loaded):
+                        run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("export_error")))
+                        return
+                    plain = json.dumps(items, ensure_ascii=False, separators=(",", ":"))
+                    enc = plugin.dex.call("pyEncryptBackup", JString(plain), JString(password))
+                    if not enc:
+                        run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("export_error")))
+                        return
+                    data = {
+                        "_type": "em_delbackup",
+                        "_version": __version__,
+                        "_ts": int(_time.time()),
+                        "encrypted": True,
+                        "alg": "PBKDF2-AES-GCM",
+                        "payload": str(enc),
+                    }
+                else:
+                    data = {
+                        "_type": "em_delbackup",
+                        "_version": __version__,
+                        "_ts": int(_time.time()),
+                        "encrypted": False,
+                        "items": items,
+                    }
+                payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+                dir_path = os.path.join(
+                    str(ApplicationLoader.applicationContext.getCacheDir().getAbsolutePath()),
+                    "mre_backup"
+                )
+                ensure_dir_exists(dir_path)
+                fpath = os.path.join(dir_path, "exteramax_deleted.em_delbackup")
+                write_file(fpath, payload)
+                my_id = int(UserConfig.getInstance(int(UserConfig.selectedAccount)).getClientUserId())
+                send_document(my_id, fpath)
+                run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("export_done")))
+            except Exception as e:
+                log(f"[MAX] del export write: {e}")
+                run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("export_error")))
+        threading.Thread(target=_bg, daemon=True).start()
+
+    def _handle_del_backup_file(self, message):
+        try:
+            doc = message.getDocument()
+            if doc is None:
+                return
+            acc = int(UserConfig.selectedAccount)
+            fl = FileLoader.getInstance(acc)
+            f = fl.getPathToAttach(doc)
+            if f is None or not f.exists():
+                try:
+                    f = fl.getPathToMessage(message.messageOwner)
+                except Exception:
+                    f = None
+            if f is None or not f.exists():
+                fl.loadFile(doc, message, 1, 0)
+                BulletinHelper.show_info(L.g("downloading_retry"))
+                return
+            content = read_file(str(f.getAbsolutePath()))
+            if content is None:
+                BulletinHelper.show_info(L.g("import_error"))
+                return
+            self._process_del_backup_content(content)
+        except Exception as e:
+            log(f"[MAX] handle del backup: {e}")
+            BulletinHelper.show_info(L.g("import_error"))
+
+    def _process_del_backup_content(self, content):
+        try:
+            data = json.loads(content)
+            if not isinstance(data, dict) or data.get("_type") != "em_delbackup":
+                BulletinHelper.show_info(L.g("import_error"))
+                return
+            if data.get("encrypted", False):
+                enc_payload = data.get("payload")
+                if not enc_payload:
+                    BulletinHelper.show_info(L.g("import_error"))
+                    return
+                self._show_del_import_pw_flow(str(enc_payload))
+            else:
+                items = data.get("items")
+                if not isinstance(items, list):
+                    BulletinHelper.show_info(L.g("import_error"))
+                    return
+                self._show_del_import_confirm(items)
+        except Exception as e:
+            log(f"[MAX] parse del backup: {e}")
+            BulletinHelper.show_info(L.g("import_error"))
+
+    def _show_del_import_confirm(self, items):
+        plugin = self
+        def _ui():
+            try:
+                frag = get_last_fragment()
+                if not frag or not frag.getParentActivity():
+                    return
+                act = frag.getParentActivity()
+                d = AlertDialogBuilder(act)
+                d.set_title(L.g("del_backup_confirm"))
+                d.set_message(L.g("del_backup_confirm_msg") + str(len(items)))
+                def _yes(dlg, w):
+                    dlg.dismiss()
+                    plugin._do_import_deleted(items)
+                d.set_positive_button(L.g("yes"), _yes)
+                d.set_negative_button(L.g("cancel"), lambda dlg, w: dlg.dismiss())
+                d.show()
+            except Exception as e:
+                log(f"[MAX] del import confirm: {e}")
+        run_on_ui_thread(_ui)
+
+    def _show_del_import_pw_flow(self, enc_payload):
+        plugin = self
+        def _ask_pw(first_pw=None):
+            try:
+                frag = get_last_fragment()
+                if not frag or not frag.getParentActivity():
+                    return
+                act = frag.getParentActivity()
+                et, wrap = plugin._make_pw_field(act)
+                d = AlertDialogBuilder(act)
+                if first_pw is None:
+                    d.set_title(L.g("del_backup_enter_pw"))
+                else:
+                    d.set_title(L.g("del_backup_reenter_pw"))
+                    d.set_message(L.g("del_backup_pw_warn"))
+                d.set_view(wrap)
+                def _ok(dlg, w):
+                    pw = str(et.getText().toString())
+                    if not pw:
+                        BulletinHelper.show_info(L.g("del_backup_pw_empty"))
+                        return
+                    dlg.dismiss()
+                    if first_pw is None:
+                        _ask_pw(pw)
+                    elif pw != first_pw:
+                        BulletinHelper.show_info(L.g("del_backup_pw_mismatch"))
+                    else:
+                        plugin._decrypt_and_import_deleted(enc_payload, pw)
+                d.set_positive_button(L.g("ok"), _ok)
+                d.set_negative_button(L.g("cancel"), lambda dlg, w: dlg.dismiss())
+                d.show()
+            except Exception as e:
+                log(f"[MAX] del import pw flow: {e}")
+        run_on_ui_thread(lambda: _ask_pw(None))
+
+    def _decrypt_and_import_deleted(self, enc_payload, password):
+        plugin = self
+        def _bg():
+            try:
+                if not (plugin.dex and plugin.dex.loaded):
+                    run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("import_error")))
+                    return
+                plain = plugin.dex.call("pyDecryptBackup", JString(enc_payload), JString(password))
+                if not plain:
+                    run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("del_backup_bad_pw_or_file")))
+                    return
+                items = json.loads(str(plain))
+                if not isinstance(items, list):
+                    run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("import_error")))
+                    return
+                plugin._do_import_deleted(items)
+            except Exception as e:
+                log(f"[MAX] decrypt del backup: {e}")
+                run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("del_backup_bad_pw_or_file")))
+        threading.Thread(target=_bg, daemon=True).start()
+
+    def _do_import_deleted(self, items):
+        plugin = self
+        def _bg():
+            try:
+                if plugin.dex and plugin.dex.loaded:
+                    plugin.dex.call("pyImportDeleted", JString(json.dumps(items, ensure_ascii=False, separators=(",", ":"))))
+                if plugin.vault:
+                    ops = []
+                    now = int(_time.time())
+                    for row in items:
+                        if not isinstance(row, list) or len(row) < 2:
+                            continue
+                        did, mid = int(row[0]), int(row[1])
+                        if not did or mid <= 0:
+                            continue
+                        ts = int(row[2]) if len(row) > 2 and row[2] else now
+                        d = str(row[3] or "") if len(row) > 3 else ""
+                        plugin.vault._removed.add((did, mid))
+                        plugin.vault._removed_ts[(did, mid)] = ts
+                        ops.append(("INSERT OR IGNORE INTO removed(dialog_id,message_id,timestamp,data) VALUES(?,?,?,?)", (did, mid, ts, d)))
+                    if ops:
+                        plugin.vault._db(ops)
+                run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("del_backup_imported")))
+            except Exception as e:
+                log(f"[MAX] do import del: {e}")
+                run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("import_error")))
+        threading.Thread(target=_bg, daemon=True).start()
+
     def _do_import(self, data):
         plugin = self
         def _bg():
@@ -9508,6 +9857,8 @@ class MaxReExteraPlugin(BasePlugin):
             Text(text=L.g("del_customize"), icon="msg_customize", on_click=lambda v: self._open_del_customize(), link_alias="spy_del_customize"),
             Text(text=L.g("clear_all_deleted"), icon="msg_delete", subtext=L.g("clear_all_deleted_sub"), on_click=lambda v: plugin._on_clear_all_deleted_click(), link_alias="spy_clear_deleted"),
             Text(text=L.g("sync_all_chats"), icon="msg_retry", subtext=L.g("sync_all_chats_sub"), on_click=lambda v: plugin._on_sync_all_chats_click(), link_alias="spy_sync_chats"),
+            Text(text=L.g("export_deleted"), icon="msg_saved", subtext=L.g("export_deleted_sub"), on_click=lambda v: plugin._export_deleted_db(), link_alias="spy_export_deleted"),
+            Text(text=L.g("import_deleted"), icon="msg_import", subtext=L.g("import_deleted_sub"), on_click=lambda v: plugin._import_deleted_picker(), link_alias="spy_import_deleted"),
             Divider(),
             Header(text=L.g("storage")),
             Switch(key="save_attachments", text=L.g("save_attachments"), default=False, on_change=self._on_save_attachments_change, link_alias="spy_save_attachments"),
