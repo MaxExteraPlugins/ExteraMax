@@ -59,7 +59,7 @@ __id__ = "ExteraMax"
 __name__ = "ExteraMax"
 __description__ = "[EN]: Updated version of the «re:extera» plugin («ghost» mode, spy features, message filters, and much more).\n\n[RU]: Обновленная версия плагина «re:extera» (режим «призрака», функции шпиона, фильтры сообщений и многое другое)."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.5.50"
+__version__ = "1.5.51"
 __icon__ = "MaxExteraPluginsStickers/30"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.8.1"
@@ -2983,7 +2983,8 @@ class AuthorChannelHelper:
                         data = json.loads(resp.read().decode("utf-8"))
                         if isinstance(data, dict):
                             self.plugin.set_setting("remote_links_cache", json.dumps(data))
-                            self._resolve_channel_in_telegram(data.get("channel_username", "MaxExteraPlugins"))
+                            if not (self.plugin.get_setting("was_subscribed", False) and self.plugin.get_setting("resolved_channel_id", 0)):
+                                self._resolve_channel_in_telegram(data.get("channel_username", "MaxExteraPlugins"))
             except Exception:
                 pass
         import threading
@@ -7270,6 +7271,8 @@ class MaxReExteraPlugin(BasePlugin):
                 max_accounts = 4
             for acc in range(max_accounts):
                 try:
+                    if not UserConfig.getInstance(acc).isClientActivated():
+                        continue
                     instance = controller_cls.getInstance(acc)
                     if instance is not None:
                         _set_field_value(instance, "eligibleAds", ArrayList())
@@ -7389,6 +7392,8 @@ class MaxReExteraPlugin(BasePlugin):
             max_accounts = 4
         for account in range(max_accounts):
             try:
+                if not UserConfig.getInstance(account).isClientActivated():
+                    continue
                 controller = MessagesController.getInstance(account)
                 if controller is not None:
                     self._cleanup_messages_controller(controller)

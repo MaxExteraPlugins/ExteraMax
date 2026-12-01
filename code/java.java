@@ -636,9 +636,9 @@ public class Main {
         }
     }
 
-    public static final String VERSION = "1.2.46";
+    public static final String VERSION = "1.2.47";
 
-    public static final int VERSION_CODE = 166;
+    public static final int VERSION_CODE = 167;
 
     private static final java.util.concurrent.ExecutorService BG_EXEC = java.util.concurrent.Executors.newCachedThreadPool();
 
@@ -2742,9 +2742,17 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
     private static void cleanupAds() {
 
-        for (int i = 0; i < 16; i++) {
+        for (int i = 0; i < UserConfig.MAX_ACCOUNT_COUNT; i++) {
 
             try {
+
+                UserConfig uc = UserConfig.getInstance(i);
+
+                if (uc == null || !uc.isClientActivated()) {
+
+                    continue;
+
+                }
 
                 MessagesController messagesController = MessagesController.getInstance(i);
 
@@ -6439,16 +6447,21 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         void postToDbThread(Runnable r) { dbHandler.post(r); }
 
-        public void saveReadDate(long did, int mid, int readDate) {
+        public void saveReadDate(final long did, final int mid, final int readDate) {
             if (did == 0 || mid <= 0 || readDate <= 0) return;
-            try {
-                SQLiteDatabase db = this.helper.getWritableDatabase();
-                ContentValues cv = new ContentValues();
-                cv.put("did", Long.valueOf(did));
-                cv.put("mid", Integer.valueOf(mid));
-                cv.put("read_date", Integer.valueOf(readDate));
-                db.insertWithOnConflict("read_dates", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
-            } catch (Throwable t) {}
+            postToDbThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        SQLiteDatabase db = VaultDb.this.helper.getWritableDatabase();
+                        ContentValues cv = new ContentValues();
+                        cv.put("did", Long.valueOf(did));
+                        cv.put("mid", Integer.valueOf(mid));
+                        cv.put("read_date", Integer.valueOf(readDate));
+                        db.insertWithOnConflict("read_dates", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+                    } catch (Throwable t) {}
+                }
+            });
         }
 
         public int getReadDate(long did, int mid) {
