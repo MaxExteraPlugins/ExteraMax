@@ -59,7 +59,7 @@ __id__ = "ExteraMax"
 __name__ = "ExteraMax"
 __description__ = "[EN]: Updated version of the «re:extera» plugin («ghost» mode, spy features, message filters, and much more).\n\n[RU]: Обновленная версия плагина «re:extera» (режим «призрака», функции шпиона, фильтры сообщений и многое другое)."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.5.46"
+__version__ = "1.5.49"
 __icon__ = "MaxExteraPluginsStickers/30"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.8.1"
@@ -261,7 +261,7 @@ class L:
         "opacity_level": "Уровень прозрачности",
         "storage": "Хранилище", "save_attachments": "Сохранять вложения",
         "save_attach_private": "В личных чатах", "save_attach_groups": "В группах", "save_attach_channels": "В каналах",
-        "max_folder": "Макс. размер папки вложений", "auto_cleanup": "Автоочистка медиа", "auto_cleanup_sub": "Автоматически удалять старые файлы",
+        "max_folder": "Макс. размер папки вложений", "cache_limit_title": "Лимит кеша", "cache_limit_sub": "Старые файлы удаляются при превышении", "auto_cleanup": "Автоочистка медиа", "auto_cleanup_sub": "Автоматически удалять старые файлы",
         "attach_folder": "Папка вложений", "attach_folder_sub": "Выбрать папку для сохранения",
         "attach_folder_default": "По умолчанию (Downloads)", "attach_folder_reset": "Сбросить",
         "folder_set": "Папка установлена", "folder_reset": "Папка сброшена",
@@ -290,6 +290,7 @@ class L:
         "revisions": "История правок", "no_revisions": "Нет истории правок",
         "original": "Оригинал", "version": "Версия", "view": "Просмотр",
         "close": "Закрыть", "back": "Назад", "saved": "Сохранено",
+        "deleted_preview_text": "Это сообщение было удалено", "del_prev_name": "Друг", "del_prev_user": "Пользователь", "del_hue": "Оттенок", "del_tone": "Тон", "del_reset": "Сбросить настройки", "done": "Готово", "del_prev_reply": "Привет, как дела?", "del_mark_title": "Метка удалённого", "del_mark_icon": "Значок", "del_mark_text": "Текст", "del_mark_color_title": "Цвет метки", "del_opacity_title": "Прозрачность",
         "view_deleted": "Посмотреть удалёнки", "no_deleted": "Нет удалённых сообщений",
         "purge_deleted": "Очистить удалёнки", "purge_deleted_confirm": "Удалить все сохранённые удалёнки этого чата?", "purged": "Удалёнки очищены",
         "clear_all_deleted": "Очистить ВСЕ удалёнки", "clear_all_deleted_sub": "Полный сброс базы сохранённых удалённых сообщений",
@@ -438,7 +439,7 @@ class L:
         "opacity_level": "Opacity level",
         "storage": "Storage", "save_attachments": "Save attachments",
         "save_attach_private": "In private chats", "save_attach_groups": "In groups", "save_attach_channels": "In channels",
-        "max_folder": "Max attachment folder size", "auto_cleanup": "Auto-cleanup media", "auto_cleanup_sub": "Automatically delete old files",
+        "max_folder": "Max attachment folder size", "cache_limit_title": "Cache limit", "cache_limit_sub": "Oldest files are removed when exceeded", "auto_cleanup": "Auto-cleanup media", "auto_cleanup_sub": "Automatically delete old files",
         "attach_folder": "Attachments folder", "attach_folder_sub": "Choose folder for saving",
         "attach_folder_default": "Default (Downloads)", "attach_folder_reset": "Reset",
         "folder_set": "Folder set", "folder_reset": "Folder reset",
@@ -465,6 +466,7 @@ class L:
         "revisions": "Edit history", "no_revisions": "No edit history",
         "original": "Original", "version": "Version", "view": "Preview",
         "close": "Close", "back": "Back", "saved": "Saved",
+        "deleted_preview_text": "This message was deleted", "del_prev_name": "Friend", "del_prev_user": "User", "del_hue": "Hue", "del_tone": "Shade", "del_reset": "Reset settings", "done": "Done", "del_prev_reply": "Hi, how are you?", "del_mark_title": "Deleted mark", "del_mark_icon": "Icon", "del_mark_text": "Text", "del_mark_color_title": "Mark color", "del_opacity_title": "Opacity",
         "view_deleted": "View deleted", "no_deleted": "No deleted messages",
         "purge_deleted": "Clear deleted", "purge_deleted_confirm": "Delete all saved deleted messages of this chat?", "purged": "Deleted cleared",
         "clear_all_deleted": "Clear ALL deleted", "clear_all_deleted_sub": "Completely reset saved deleted messages database",
@@ -1412,8 +1414,37 @@ def _get_attach_dir():
         return None
 
 
-_FOLDER_SIZES = (300 * 1024 * 1024, 1024 * 1024 * 1024, 2 * 1024 * 1024 * 1024,
-                  4 * 1024 * 1024 * 1024, 8 * 1024 * 1024 * 1024, 16 * 1024 * 1024 * 1024, 0)
+_MB = 1024 * 1024
+_FOLDER_SIZES = (300 * _MB, 1024 * _MB, 2048 * _MB, 5120 * _MB, 16384 * _MB, 0)
+_FOLDER_LABELS = ("300 MB", "1 GB", "2 GB", "5 GB", "16 GB", "\u221e")
+_FOLDER_DEFAULT_IDX = 2
+# старый селектор (300MB,1,2,4,8,16,No limit) -> новые ступени
+_LEGACY_FOLDER_MAP = {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 4, 6: 5}
+
+
+def _pref_int(prefs, key):
+    """SharedPreferences могут хранить значение и как int, и как строку."""
+    try:
+        if not prefs.contains(key):
+            return None
+    except Exception:
+        return None
+    try:
+        return int(prefs.getInt(key, 0))
+    except Exception:
+        pass
+    try:
+        return int(str(prefs.getString(key, "")))
+    except Exception:
+        return None
+
+
+def _folder_limit_index(prefs):
+    idx = _pref_int(prefs, "cache_limit")
+    if idx is None:
+        old = _pref_int(prefs, "max_folder_size")
+        idx = _LEGACY_FOLDER_MAP.get(old, _FOLDER_DEFAULT_IDX) if old is not None else _FOLDER_DEFAULT_IDX
+    return min(max(idx, 0), len(_FOLDER_SIZES) - 1)
 _CLEANUP_SECONDS = (0, 3 * 86400, 7 * 86400, 14 * 86400, 30 * 86400, 90 * 86400)
 
 
@@ -1424,10 +1455,10 @@ def _enforce_folder_limit():
             return
         try:
             prefs = ApplicationLoader.applicationContext.getSharedPreferences(PREFS_NAME, 0)
-            idx = _int(prefs.getString("max_folder_size", "2"), 2)
+            idx = _folder_limit_index(prefs)
         except Exception:
-            idx = 2
-        max_bytes = _FOLDER_SIZES[min(max(idx, 0), len(_FOLDER_SIZES) - 1)]
+            idx = _FOLDER_DEFAULT_IDX
+        max_bytes = _FOLDER_SIZES[idx]
         if max_bytes <= 0:
             return
         files = []
@@ -2089,7 +2120,7 @@ class _DbWorker(threading.Thread):
         self._lock = threading.Lock()
         self._event = threading.Event()
         self._conn = None
-        self._stop = False
+        self._stopping = False
 
     def _get_conn(self):
         if self._conn is None:
@@ -2104,20 +2135,32 @@ class _DbWorker(threading.Thread):
         self._event.set()
 
     def stop(self):
-        self._stop = True
+        self._stopping = True
         self._event.set()
         try:
             self.join(timeout=2.0)
         except Exception:
             pass
-        self._drain_final()
+        # Финальный сброс только если поток действительно завершился,
+        # иначе поток сам досбросит очередь и закроет своё соединение.
+        if not self.is_alive():
+            self._drain_final()
 
     def run(self):
-        while not self._stop:
-            self._event.wait()
-            self._event.clear()
+        try:
+            while not self._stopping:
+                self._event.wait()
+                self._event.clear()
+                self._drain()
             self._drain()
-        self._drain()
+        finally:
+            conn = self._conn
+            self._conn = None
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     def _drain_final(self):
         try:
@@ -2140,13 +2183,17 @@ class _DbWorker(threading.Thread):
 
     def _drain(self):
         while True:
+            try:
+                conn = self._get_conn()
+            except Exception as e:
+                log(f"[MAX] db connect: {e}")
+                return  # очередь не тронута, данные не теряются
             with self._lock:
                 if not self._queue:
                     return
                 batch = self._queue[:]
                 self._queue.clear()
             try:
-                conn = self._get_conn()
                 for ops in batch:
                     for sql, params in ops:
                         try:
@@ -2554,7 +2601,7 @@ UPD_AM_TITLE = _fm(CA_CLS, "updateActionModeTitle", 0)
 
 _TAB_GATE = {
     "tab_ghost": frozenset(["ghost_mode", "ghost_no_online", "ghost_immediate_offline", "ghost_no_typing", "ghost_no_read", "ghost_no_read_stories", "read_on_action", "use_scheduled", "silent_send", "story_when_ghost_on", "story_when_ghost_off", "drawer_ghost_btn", "local_read_msgs", "local_read_private", "local_read_groups", "local_read_channels", "local_read_stories"]),
-    "tab_spy": frozenset(["keep_app_alive", "save_deleted", "save_edits", "save_bot_chats", "presence_track", "track_own_deletions", "keep_once", "save_last_online", "del_show_mark", "del_use_icon", "del_custom_label", "del_color", "del_mark_color", "del_mark_emoji_id", "del_show_opacity", "del_opacity_level", "save_attachments", "save_attach_private", "save_attach_groups", "save_attach_channels", "max_folder_size", "auto_cleanup_age", "presence_only_hidden", "presence_decay"]),
+    "tab_spy": frozenset(["keep_app_alive", "save_deleted", "save_edits", "save_bot_chats", "presence_track", "track_own_deletions", "keep_once", "save_last_online", "del_show_mark", "del_use_icon", "del_custom_label", "del_color", "del_mark_color", "del_mark_emoji_id", "del_show_opacity", "del_opacity_level", "save_attachments", "save_attach_private", "save_attach_groups", "save_attach_channels", "max_folder_size", "cache_limit", "auto_cleanup_age", "presence_only_hidden", "presence_decay"]),
     "tab_hacker": frozenset(["hide_ads", "hide_feed_ads", "no_forward_limit", "fake_premium", "allow_screenshots", "bypass_noforward", "fwd_mode", "bypass_story_save"]),
 }
 
@@ -2760,7 +2807,7 @@ def _set_field_with_flag(obj, field_name, value, flag_bit):
             flags = flags_field.getInt(obj)
             if isinstance(value, bool):
                 flags = (flags | flag_bit) if value else (flags & ~flag_bit)
-            elif isinstance(value, (int, long)):
+            elif isinstance(value, int):
                 flags = (flags | flag_bit) if value != 0 else (flags & ~flag_bit)
             else:
                 flags = (flags | flag_bit) if value is not None else (flags & ~flag_bit)
@@ -2895,6 +2942,12 @@ class AuthorChannelHelper:
         try:
             name = str(event_type).upper()
             if name.endswith("START") or name.endswith("RESUME"):
+                if self.plugin.get_setting("was_subscribed", False):
+                    return
+                _n = _time.time()
+                if _n - getattr(self, "_last_sub_check", 0) < 30:
+                    return
+                self._last_sub_check = _n
                 if self.is_subscribed() and not self.plugin.get_setting("was_subscribed", False):
                     self.plugin.set_setting("was_subscribed", True)
                     self._dismiss_active_dialog()
@@ -3070,57 +3123,8 @@ class AuthorChannelHelper:
                         except Exception:
                             pass
 
-                    # 4. Storage check (SQLite on disk)
-                    if storage is not None:
-                        if saved_cid:
-                            try:
-                                if storage.containsLocalDialog(JLong(-saved_cid)):
-                                    c_sync = storage.getChatSync(JLong(saved_cid))
-                                    if c_sync is not None:
-                                        left = bool(getattr(c_sync, "left", True))
-                                        kicked = bool(getattr(c_sync, "kicked", False))
-                                        if not left and not kicked:
-                                            return True
-                                    else:
-                                        return True
-                            except Exception:
-                                pass
-
-                        try:
-                            db = storage.getDatabase()
-                            if db is not None:
-                                if saved_cid:
-                                    try:
-                                        cur = db.queryFinalized("SELECT did FROM dialogs WHERE did = ?", [JLong(-saved_cid)])
-                                        if cur is not None:
-                                            has_row = bool(cur.next())
-                                            cur.dispose()
-                                            if has_row:
-                                                return True
-                                    except Exception:
-                                        pass
-
-                                try:
-                                    cur = db.queryFinalized("SELECT uid, name FROM chats WHERE LOWER(name) LIKE ?", ["%" + target + "%"])
-                                    if cur is not None:
-                                        while cur.next():
-                                            c_id = cur.longValue(0)
-                                            if c_id > 0:
-                                                if not saved_cid:
-                                                    saved_cid = int(c_id)
-                                                    self.plugin.set_setting("resolved_channel_id", saved_cid)
-                                                cur_d = db.queryFinalized("SELECT did FROM dialogs WHERE did = ?", [JLong(-c_id)])
-                                                if cur_d is not None:
-                                                    in_dlg = bool(cur_d.next())
-                                                    cur_d.dispose()
-                                                    if in_dlg:
-                                                        cur.dispose()
-                                                        return True
-                                        cur.dispose()
-                                except Exception:
-                                    pass
-                        except Exception:
-                            pass
+                    # Storage/SQLite check removed: it ran synchronously on the UI thread
+                    # and blocked/raced with MessagesStorage while chats were loading.
                 except Exception:
                     pass
         except Exception:
@@ -3967,14 +3971,15 @@ class MaxReExteraPlugin(BasePlugin):
         self._on_save_last_online_change(v)
 
     def on_plugin_load(self):
-        self._author_helper = AuthorChannelHelper(self, icon_sticker=globals().get("__icon__", "MaxExteraPluginsStickers/1"))
-        self._author_helper.on_load()
         # --- Bug #5 fix: sync guard against double initialization ---
         if getattr(self, "_load_started", False):
             log("[MAX] on_plugin_load: already started, skipping")
             return
         self._load_started = True
         # -----------------------------------------------------------
+        self._author_helper = AuthorChannelHelper(self, icon_sticker=globals().get("__icon__", "MaxExteraPluginsStickers/1"))
+        self._author_helper.on_load()
+        self._bg_threads = []
         if self._unhooks:
             return
         self._stop_event = threading.Event()
@@ -3996,7 +4001,9 @@ class MaxReExteraPlugin(BasePlugin):
         self.add_menu_item(MenuItemData(menu_type=MenuItemType.MESSAGE_CONTEXT_MENU, text=L.g("edit_history"), icon="msg_edit", on_click=self._on_eh_click))
         if self._gs("drawer_ghost_btn", True):
             self._register_ghost_drawer_btn()
-        threading.Thread(target=self._heavy_init, daemon=True, name="MAX-init").start()
+        _t_init = threading.Thread(target=self._heavy_init, daemon=True, name="MAX-init")
+        self._bg_threads.append(_t_init)
+        _t_init.start()
 
     _JAVA_SYNCED_KEYS = [
         "track_own_deletions", "no_forward_limit", "save_deleted", "save_edits",
@@ -4012,7 +4019,7 @@ class MaxReExteraPlugin(BasePlugin):
         # _enforce_time_limit() (which read them via raw SharedPreferences on the
         # Java/native side) always saw the default fallback values, never whatever
         # the user actually picked in the settings UI.
-        "max_folder_size", "auto_cleanup_age",
+        "max_folder_size", "cache_limit", "auto_cleanup_age",
     ]
 
     def _sync_settings_to_java(self):
@@ -4065,6 +4072,8 @@ class MaxReExteraPlugin(BasePlugin):
             self.dex.load()
         except Exception as e:
             log(f"[MAX] dex: {e}")
+        if self._stop_event is None or self._stop_event.is_set():
+            return  # плагин уже выгружают
         global _ACTIVE_DEX
         _ACTIVE_DEX = self.dex
         self._sync_settings_to_java()
@@ -4091,8 +4100,11 @@ class MaxReExteraPlugin(BasePlugin):
                 self._hook_ad()
             if self._is_ghost():
                 self._offline_burst()
-        threading.Thread(target=_ui_hooks, daemon=True, name="MAX-hooks").start()
-        threading.Thread(target=self._loop, daemon=True).start()
+        _t_hooks = threading.Thread(target=_ui_hooks, daemon=True, name="MAX-hooks")
+        _t_loop = threading.Thread(target=self._loop, daemon=True, name="MAX-loop")
+        self._bg_threads.extend([_t_hooks, _t_loop])
+        _t_hooks.start()
+        _t_loop.start()
 
     def on_app_event(self, event_type):
         if hasattr(self, "_author_helper"):
@@ -4109,24 +4121,41 @@ class MaxReExteraPlugin(BasePlugin):
     def on_plugin_unload(self):
         if hasattr(self, "_author_helper"):
             self._author_helper.on_unload()
+        # 1) сигнал остановки потокам
         if self._stop_event:
             self._stop_event.set()
         if self._gs("fake_premium", False):
             self._revert_fake_premium()
-        self.dex.unload()
-        global _ACTIVE_DEX
-        _ACTIVE_DEX = None
+        # 2) снять хуки
         for u in self._unhooks:
             try:
                 self.unhook_method(u)
             except Exception:
                 pass
         self._unhooks.clear()
+        # 3) дождаться фоновых потоков (_heavy_init, _ui_hooks, _loop)
+        _cur = threading.current_thread()
+        for t in list(getattr(self, "_bg_threads", [])):
+            if t is _cur:
+                continue
+            try:
+                t.join(timeout=3.0)
+            except Exception:
+                pass
+        self._bg_threads = []
         self._stop_keep_alive()
+        # 4) только теперь выгружать DEX
+        global _ACTIVE_DEX
+        _ACTIVE_DEX = None
+        try:
+            self.dex.unload()
+        except Exception as e:
+            log(f"[MAX] dex unload: {e}")
         if self.vault:
             self.vault.shutdown()
         self._save_presence()
         self._save_fp()
+        self._load_started = False  # позволяет повторную загрузку того же экземпляра
 
     def _revert_fake_premium(self):
         try:
@@ -5194,8 +5223,14 @@ class MaxReExteraPlugin(BasePlugin):
             self._unhooks.append(u)
 
     def _get_opacity_val(self):
-        idx = _int(self._gs("del_opacity_level", 2), 2)
-        return (1.0, 0.8, 0.6, 0.4, 0.2)[max(0, min(idx, 4))]
+        # Должно совпадать с HookManager.delOp() в DEX: значения 0..4 - старые
+        # ступени, всё остальное - проценты (слайдер 10..100). Раньше проценты
+        # (например 74) прижимались к индексу 4 -> 0.2, и Guard/штамп в чате
+        # спорили с DEX-хуком, из-за чего удалёнки мигали.
+        v = _int(self._gs("del_opacity_level", 60), 60)
+        if 0 <= v <= 4:
+            return (1.0, 0.8, 0.6, 0.4, 0.2)[v]
+        return max(5, min(100, v)) / 100.0
 
     def _hk_measure_time(self):
         plugin = self
@@ -6082,6 +6117,12 @@ class MaxReExteraPlugin(BasePlugin):
             if bool(getattr(owner, "noforwards", False)):
                 return True
             try:
+                rr = getattr(owner, "restriction_reason", None)
+                if rr is not None and len(rr) > 0:
+                    return True
+            except Exception:
+                pass
+            try:
                 if bool(mo.hasRevealedExtendedMedia()):
                     return True
             except Exception:
@@ -6093,20 +6134,46 @@ class MaxReExteraPlugin(BasePlugin):
             did = int(mo.getDialogId())
             if did == 489000:
                 return True
-            chat = mc.getChat(Long(did))
-            if chat is None:
-                chat = mc.getChat(Long(-did))
+            cand_ids = [did, -did]
+            try:
+                cid_mo = int(mo.getChatId())
+                if cid_mo > 0:
+                    cand_ids.append(cid_mo)
+            except Exception:
+                pass
+            try:
+                pid = getattr(owner, "peer_id", None)
+                if pid is not None:
+                    for attr in ("channel_id", "chat_id"):
+                        v = _int(getattr(pid, attr, 0), 0)
+                        if v > 0:
+                            cand_ids.append(v)
+            except Exception:
+                pass
+            chat = None
+            for cid in cand_ids:
+                if cid <= 0:
+                    continue
+                chat = mc.getChat(Long(cid))
+                if chat is not None:
+                    break
             if chat is not None:
-                if bool(getattr(chat, "noforwards", False)):
+                if bool(getattr(chat, "noforwards", False)) or bool(getattr(chat, "restricted", False)):
                     return True
                 migrated = getattr(chat, "migrated_to", None)
                 if migrated:
                     cid = _int(getattr(migrated, "channel_id", 0))
                     if cid:
                         chat2 = mc.getChat(Long(cid))
-                        if chat2 and bool(getattr(chat2, "noforwards", False)):
+                        if chat2 and (bool(getattr(chat2, "noforwards", False)) or bool(getattr(chat2, "restricted", False))):
                             return True
             elif did > 0:
+                try:
+                    u = mc.getUser(Long(did))
+                    if u and bool(getattr(u, "restricted", False)):
+                        return True
+                except Exception:
+                    pass
                 try:
                     uf = mc.getUserFull(jlong(did))
                     if uf and (bool(getattr(uf, "noforwards_my_enabled", False)) or bool(getattr(uf, "noforwards_peer_enabled", False))):
@@ -6118,7 +6185,7 @@ class MaxReExteraPlugin(BasePlugin):
                     return True
             except Exception:
                 pass
-            if self.vault and self.vault.is_removed_obj(mo):
+            if self._is_removed_any(mo):
                 return True
             return False
         except Exception:
@@ -6359,7 +6426,7 @@ class MaxReExteraPlugin(BasePlugin):
                 if is_doc_file and not is_grouped:
                     caption = str(owner.message or "")
                     try:
-                        SendMessagesHelper.prepareSendingDocument(ai, path, path, None, caption, None, jlong(peer), reply_top, reply_top, None, None, None, bool(notify), int(schedule_date), None, None, 0, False)
+                        SendMessagesHelper.prepareSendingDocument(ai, path, path, None, caption, None, jlong(peer), reply_top, reply_top, None, None, None, bool(notify), int(schedule_date), None, None, False)
                     except Exception as e:
                         log(f"[MAX] doc copy: {e}")
                     continue
@@ -6390,15 +6457,15 @@ class MaxReExteraPlugin(BasePlugin):
         if media_infos:
             al = _to_al(media_infos)
             try:
-                SendMessagesHelper.prepareSendingMedia(ai, al, jlong(peer), reply_top, reply_top, None, None, False, bool(is_grouped), None, bool(notify), int(schedule_date), 0, 0, False, None, None, 0, jlong(0), False, jlong(0), jlong(0), None)
+                SendMessagesHelper.prepareSendingMedia(ai, al, jlong(peer), reply_top, reply_top, None, None, False, bool(is_grouped), None, bool(notify), int(schedule_date), 0, 0, False, None, None, jlong(0), False, jlong(0), jlong(0), None)
             except Exception:
                 try:
-                    SendMessagesHelper.prepareSendingMedia(ai, al, jlong(peer), reply_top, reply_top, None, None, False, bool(is_grouped), None, bool(notify), int(schedule_date), 0, 0, False, None, None, 0, jlong(0), False, jlong(0), jlong(0))
+                    SendMessagesHelper.prepareSendingMedia(ai, al, jlong(peer), reply_top, reply_top, None, None, False, bool(is_grouped), None, bool(notify), int(schedule_date), 0, 0, False, None, None, 0, jlong(0), False, jlong(0), jlong(0), None)
                 except Exception:
                     for info in media_infos:
                         try:
                             p = info.path
-                            SendMessagesHelper.prepareSendingDocument(ai, p, p, None, str(getattr(info, "caption", "") or ""), None, jlong(peer), reply_top, reply_top, None, None, None, bool(notify), int(schedule_date), None, None, 0, False)
+                            SendMessagesHelper.prepareSendingDocument(ai, p, p, None, str(getattr(info, "caption", "") or ""), None, jlong(peer), reply_top, reply_top, None, None, None, bool(notify), int(schedule_date), None, None, False)
                         except Exception as e:
                             log(f"[MAX] fallback doc: {e}")
 
@@ -6461,7 +6528,7 @@ class MaxReExteraPlugin(BasePlugin):
                     if not no_fwd:
                         return
                     peer = int(param.args[1])
-                    notify = bool(param.args[4])
+                    notify = bool(param.args[4].booleanValue()) if hasattr(param.args[4], "booleanValue") else bool(param.args[4])
                     schedule_date = int(param.args[5])
                     reply_top = None
                     ptypes = param.method.getParameterTypes()
@@ -6503,6 +6570,11 @@ class MaxReExteraPlugin(BasePlugin):
 
     def _is_removed_any(self, mo):
         try:
+            if bool(getattr(mo, "deleted", False)):
+                return True
+            owner = getattr(mo, "messageOwner", None)
+            if owner is not None and (_int(getattr(owner, "flags", 0), 0) & FLAG_DELETED) != 0:
+                return True
             did = int(mo.getDialogId())
             mid = int(mo.getId())
             if self.vault and (did, mid) in self.vault._removed:
@@ -6541,7 +6613,7 @@ class MaxReExteraPlugin(BasePlugin):
                     if not deleted:
                         return
                     peer = int(param.args[1])
-                    notify = bool(param.args[4])
+                    notify = bool(param.args[4].booleanValue()) if hasattr(param.args[4], "booleanValue") else bool(param.args[4])
                     schedule_date = int(param.args[5])
                     reply_top = None
                     ptypes = param.method.getParameterTypes()
@@ -8874,10 +8946,544 @@ class MaxReExteraPlugin(BasePlugin):
 
     def _open_del_customize(self, _v=None):
         try:
-            ApplicationLoader.applicationContext.getSharedPreferences(PREFS_NAME, 0).edit().putBoolean("open_del_cust", True).apply()
-            self.dex.call("pyFlushConfig")
+            self._show_del_customize()
         except Exception as e:
-            BulletinHelper.show_info("err: " + str(e)[:55])
+            log(f"[MAX] del customize: {e}")
+            try:
+                ApplicationLoader.applicationContext.getSharedPreferences(PREFS_NAME, 0).edit().putBoolean("open_del_cust", True).apply()
+                self.dex.call("pyFlushConfig")
+            except Exception as e2:
+                BulletinHelper.show_info("err: " + str(e2)[:55])
+
+    def _show_del_customize(self):
+        plugin = self
+        def _ui():
+            try:
+                frag = get_last_fragment()
+                if not frag or not frag.getParentActivity():
+                    return
+                act = frag.getParentActivity()
+                import colorsys
+                from android.graphics.drawable import GradientDrawable, ColorDrawable
+                from android.widget import FrameLayout as _FL
+                from android.app import Dialog
+                from android.text import TextWatcher
+                dp = AndroidUtilities.dp
+
+                def s32(c):
+                    c &= 0xFFFFFFFF
+                    return c - 0x100000000 if c >= 0x80000000 else c
+
+                def with_alpha(c, a):
+                    return s32((c & 0x00FFFFFF) | (int(a) << 24))
+
+                def hsv_color(h, s_, v):
+                    r, g, b = colorsys.hsv_to_rgb(h, s_, v)
+                    return s32(0xFF000000 | (int(round(r * 255)) << 16) | (int(round(g * 255)) << 8) | int(round(b * 255)))
+
+                accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText)
+                text_c = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText)
+                muted = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText)
+                dlg_bg = Theme.getColor(Theme.key_dialogBackground)
+                card_c = with_alpha(muted, 0x1A)
+
+                prefs = plugin._prefs()
+                PRESETS = [0, -0x1ac6cb, -0xe1771b, -0x4d00, -0xbc5fb9, -0x71db56]
+                LEGACY = (100, 80, 60, 40, 20)
+                DEF_LEVEL = 60
+                lv = _pref_int(prefs, "del_opacity_level")
+                if lv is None:
+                    lv = DEF_LEVEL
+                if 0 <= lv <= 4:
+                    lv = LEGACY[lv]
+                lv = max(10, min(100, int(lv)))
+                cur_label = str(plugin._gs("del_custom_label", "") or "")
+                st = {
+                    "icon": bool(plugin._gs("del_use_icon", True)) and not cur_label,
+                    "label": cur_label,
+                    "color": int(_pref_int(prefs, "del_mark_color") or 0),
+                    "op_on": bool(plugin._gs("del_show_opacity", True)),
+                    "level": lv,
+                    "tok": 0,
+                    "hue": 0.0,
+                    "tone": 0.5,
+                }
+                # положение ползунков радуги по текущему своему цвету
+                try:
+                    if st["color"] != 0:
+                        c0 = st["color"] & 0xFFFFFF
+                        h0, s0, v0 = colorsys.rgb_to_hsv(((c0 >> 16) & 255) / 255.0, ((c0 >> 8) & 255) / 255.0, (c0 & 255) / 255.0)
+                        st["hue"] = h0
+                        st["tone"] = (v0 / 2.0) if v0 < 0.999 else (0.5 + (1.0 - s0) / 2.0)
+                except Exception:
+                    pass
+
+                def rounded(color, r, stroke=None, stroke_c=0):
+                    g = GradientDrawable()
+                    g.setColor(s32(color))
+                    g.setCornerRadius(float(r))
+                    if stroke:
+                        g.setStroke(int(stroke), s32(stroke_c))
+                    return g
+
+                def tv(text, size, color, bold=False):
+                    t = TextView(act)
+                    t.setText(text)
+                    t.setTextSize(size)
+                    t.setTextColor(s32(color))
+                    if bold:
+                        t.setTypeface(AndroidUtilities.bold())
+                    return t
+
+                def lp(w, h, l=0, t=0, r=0, b=0):
+                    p_ = JLinearLayout.LayoutParams(w, h)
+                    p_.setMargins(dp(l), dp(t), dp(r), dp(b))
+                    return p_
+
+                def section(title):
+                    t = tv(title.upper(), 12, muted, True)
+                    t.setLetterSpacing(0.04)
+                    t.setPadding(dp(4), 0, 0, 0)
+                    return t
+
+                # ---------- собственные контролы ----------
+                def make_slider(track_drawable, frac0, thumb_color, on_change, on_end=None, filled=False):
+                    TH, TB = dp(10), dp(24)
+                    area = _FL(act)
+                    track = View(act)
+                    track.setBackgroundDrawable(track_drawable)
+                    area.addView(track, _FL.LayoutParams(-1, TH, Gravity.CENTER_VERTICAL))
+                    fill = None
+                    if filled:
+                        fill = View(act)
+                        fill.setBackgroundDrawable(rounded(accent, TH / 2.0))
+                        area.addView(fill, _FL.LayoutParams(0, TH, Gravity.CENTER_VERTICAL))
+                    thumb = View(act)
+                    area.addView(thumb, _FL.LayoutParams(TB, TB, Gravity.CENTER_VERTICAL))
+                    S = {"f": float(frac0), "w": 0}
+                    def set_thumb(c):
+                        thumb.setBackgroundDrawable(rounded(c, TB / 2.0, dp(3), -1))
+                    set_thumb(thumb_color)
+                    def render():
+                        w = S["w"]
+                        if w <= 0:
+                            return
+                        x = S["f"] * (w - TB)
+                        thumb.setTranslationX(float(x))
+                        if fill is not None:
+                            lp_ = fill.getLayoutParams()
+                            lp_.width = int(x + TB / 2.0)
+                            fill.setLayoutParams(lp_)
+                    class _Touch(dynamic_proxy(View.OnTouchListener)):
+                        def onTouch(self, v, ev):
+                            a_ = ev.getActionMasked()
+                            if a_ == 0:
+                                try:
+                                    v.getParent().requestDisallowInterceptTouchEvent(True)
+                                except Exception:
+                                    pass
+                            if a_ in (0, 2):
+                                span = max(1.0, float(S["w"] - TB))
+                                S["f"] = max(0.0, min(1.0, (float(ev.getX()) - TB / 2.0) / span))
+                                render()
+                                on_change(S["f"])
+                            elif a_ in (1, 3):
+                                if on_end:
+                                    on_end(S["f"])
+                            return True
+                    area.setOnTouchListener(_Touch())
+                    class _Lay(dynamic_proxy(View.OnLayoutChangeListener)):
+                        def onLayoutChange(self, v, l, t, r, b, ol, ot, orr, ob):
+                            w = int(r - l)
+                            if w > 0 and w != S["w"]:
+                                S["w"] = w
+                                render()
+                    area.addOnLayoutChangeListener(_Lay())
+                    def set_frac(f):
+                        S["f"] = max(0.0, min(1.0, float(f)))
+                        render()
+                    return area, set_frac, set_thumb, track
+
+                def make_toggle(init, on_toggle):
+                    W, H, T, M = dp(46), dp(28), dp(22), dp(3)
+                    box = _FL(act)
+                    track = View(act)
+                    box.addView(track, _FL.LayoutParams(W, H))
+                    thumb = View(act)
+                    thumb.setBackgroundDrawable(rounded(-1, T / 2.0))
+                    box.addView(thumb, _FL.LayoutParams(T, T, Gravity.CENTER_VERTICAL))
+                    S = {"on": bool(init)}
+                    def paint(anim):
+                        track.setBackgroundDrawable(rounded(accent if S["on"] else with_alpha(muted, 0x66), H / 2.0))
+                        tx = float(W - T - M if S["on"] else M)
+                        if anim:
+                            thumb.animate().translationX(tx).setDuration(160).start()
+                        else:
+                            thumb.setTranslationX(tx)
+                    class _Click(dynamic_proxy(View.OnClickListener)):
+                        def onClick(self, v):
+                            S["on"] = not S["on"]
+                            paint(True)
+                            on_toggle(S["on"])
+                    box.setOnClickListener(_Click())
+                    paint(False)
+                    def set_on(v):
+                        S["on"] = bool(v)
+                        paint(False)
+                    return box, set_on
+
+                # ---------- содержимое ----------
+                root = JLinearLayout(act)
+                root.setOrientation(JLinearLayout.VERTICAL)
+                root.setPadding(dp(20), dp(4), dp(20), dp(8))
+
+                try:
+                    Theme.createChatResources(act, False)
+                except Exception:
+                    pass
+                acc = int(UserConfig.selectedAccount)
+                my_id = int(UserConfig.getInstance(acc).getClientUserId())
+                cell = ChatMessageCell(act, acc)
+                mo2 = None
+                try:
+                    m1 = TLRPC.TL_message()
+                    m1.message = L.g("del_prev_reply")
+                    m1.out = True
+                    m1.id = 2
+                    pu = TLRPC.TL_peerUser()
+                    pu.user_id = my_id
+                    m1.from_id = pu
+                    mo1 = MessageObject(acc, m1, True, False)
+                    m2 = TLRPC.TL_message()
+                    m2.message = L.g("deleted_preview_text")
+                    m2.date = int(_time.time())
+                    m2.dialog_id = -999999999
+                    m2.flags = 0x10b
+                    pu2 = TLRPC.TL_peerUser()
+                    pu2.user_id = my_id
+                    m2.from_id = pu2
+                    m2.id = 1
+                    m2.media = TLRPC.TL_messageMediaEmpty()
+                    m2.out = True
+                    rh = TLRPC.TL_messageReplyHeader()
+                    rh.reply_to_msg_id = 2
+                    m2.reply_to = rh
+                    pu3 = TLRPC.TL_peerUser()
+                    pu3.user_id = -999999999
+                    m2.peer_id = pu3
+                    mo2 = MessageObject(acc, m2, True, False)
+                    mo2.deleted = True
+                    mo2.eventId = 1
+                    mo2.customName = L.g("del_prev_user")
+                    mo2.customReplyName = L.g("del_prev_name")
+                    mo2.replyMessageObject = mo1
+                    mo2.resetLayout()
+                    cell.isChat = True
+                    cell.setFullyDraw(True)
+                    cell.setMessageObject(mo2, None, False, False, False)
+                except Exception as e:
+                    log(f"[MAX] del preview build: {e}")
+                    mo2 = None
+
+                stage = _FL(act)
+                stage.setBackgroundDrawable(rounded(card_c, 14))
+                stage.addView(cell, LayoutHelper.createFrame(-1, -2.0, 49, 8, 8, 8, 8))
+                root.addView(stage, lp(-1, -2, 0, 0, 0, 4))
+
+                def op_value():
+                    return (st["level"] / 100.0) if st["op_on"] else 1.0
+
+                def apply_alpha():
+                    try:
+                        cell.setAlpha(jfloat(1.0))
+                        cell.setTransitionAlpha(jfloat(op_value()))
+                        cell.invalidate()
+                    except Exception:
+                        pass
+
+                def write_prefs():
+                    use_icon = bool(st["icon"]) or not str(st["label"]).strip()
+                    label = "" if st["icon"] else str(st["label"]).strip()
+                    try:
+                        plugin.set_setting("del_use_icon", use_icon)
+                        plugin.set_setting("del_show_opacity", bool(st["op_on"]))
+                        plugin.set_setting("del_opacity_level", int(st["level"]))
+                        plugin.set_setting("del_custom_label", label)
+                    except Exception:
+                        pass
+                    ed = plugin._prefs().edit()
+                    ed.putBoolean("del_use_icon", use_icon)
+                    ed.putBoolean("del_show_opacity", bool(st["op_on"]))
+                    ed.putInt("del_opacity_level", int(st["level"]))
+                    ed.putInt("del_mark_color", int(st["color"]))
+                    if st["color"] != 0 and st["color"] not in PRESETS:
+                        ed.putInt("del_mark_custom_color", int(st["color"]))
+                    ed.putString("del_custom_label", label)
+                    ed.putLong("del_mark_emoji_id", jlong(0))
+                    ed.apply()
+                    try:
+                        plugin._sc.clear()
+                        if plugin.dex and plugin.dex.loaded:
+                            plugin.dex.call("pyFlushConfig")
+                    except Exception:
+                        pass
+
+                def rebind():
+                    try:
+                        if mo2 is not None:
+                            mo2.forceUpdate = True
+                            cell.setMessageObject(mo2, None, False, False, False)
+                    except Exception as e:
+                        log(f"[MAX] del preview rebind: {e}")
+                    apply_alpha()
+
+                def commit(delay=0, need_rebind=True):
+                    write_prefs()
+                    st["tok"] += 1
+                    tok = st["tok"]
+                    def _go():
+                        if tok != st["tok"]:
+                            return
+                        if need_rebind:
+                            rebind()
+                        else:
+                            apply_alpha()
+                    if delay:
+                        run_on_ui_thread(_go, delay)
+                    else:
+                        _go()
+
+                # ---------- метка ----------
+                root.addView(section(L.g("del_mark_title")), lp(-1, -2, 0, 14, 0, 6))
+                seg = JLinearLayout(act)
+                seg.setOrientation(JLinearLayout.HORIZONTAL)
+                seg.setBackgroundDrawable(rounded(card_c, 10))
+                seg.setPadding(dp(3), dp(3), dp(3), dp(3))
+                seg_btns = []
+                def mk_seg(text, is_icon):
+                    b = tv(text, 14, text_c, True)
+                    b.setGravity(Gravity.CENTER)
+                    b.setPadding(0, dp(9), 0, dp(9))
+                    seg.addView(b, JLinearLayout.LayoutParams(0, -2, 1.0))
+                    seg_btns.append((b, is_icon))
+                mk_seg(L.g("del_mark_icon"), True)
+                mk_seg(L.g("del_mark_text"), False)
+                root.addView(seg, lp(-1, -2))
+
+                edit = EditTextBoldCursor(act)
+                edit.setHint(L.g("msg_deleted"))
+                edit.setText(st["label"])
+                edit.setSingleLine(True)
+                edit.setTextSize(15)
+                edit.setTextColor(s32(text_c))
+                edit.setHintTextColor(s32(muted))
+                edit.setPadding(dp(12), dp(10), dp(12), dp(10))
+                edit.setBackgroundDrawable(rounded(card_c, 10))
+                try:
+                    edit.setCursorColor(s32(accent))
+                except Exception:
+                    pass
+                root.addView(edit, lp(-1, -2, 0, 8, 0, 0))
+
+                def sync_seg():
+                    for b, is_icon in seg_btns:
+                        on = (st["icon"] == is_icon)
+                        b.setBackgroundDrawable(rounded(accent, 8) if on else rounded(0, 8))
+                        b.setTextColor(s32(-1 if on else text_c))
+                    edit.setVisibility(View.GONE if st["icon"] else View.VISIBLE)
+
+                def make_seg_click(is_icon):
+                    class _SegClick(dynamic_proxy(View.OnClickListener)):
+                        def onClick(self, v):
+                            st["icon"] = is_icon
+                            sync_seg()
+                            commit()
+                    return _SegClick()
+                for b, is_icon in seg_btns:
+                    b.setOnClickListener(make_seg_click(is_icon))
+
+                class _TW(dynamic_proxy(TextWatcher)):
+                    def beforeTextChanged(self, a_, b_, c_, d_):
+                        pass
+                    def onTextChanged(self, a_, b_, c_, d_):
+                        pass
+                    def afterTextChanged(self, e):
+                        st["label"] = str(e.toString())
+                        commit(delay=250)
+                edit.addTextChangedListener(_TW())
+
+                # ---------- цвет ----------
+                root.addView(section(L.g("del_mark_color_title")), lp(-1, -2, 0, 16, 0, 6))
+                ccard = JLinearLayout(act)
+                ccard.setOrientation(JLinearLayout.VERTICAL)
+                ccard.setBackgroundDrawable(rounded(card_c, 12))
+                ccard.setPadding(dp(8), dp(8), dp(8), dp(12))
+                crow = JLinearLayout(act)
+                crow.setOrientation(JLinearLayout.HORIZONTAL)
+                crow.setGravity(Gravity.CENTER_VERTICAL)
+                rings = []
+                def paint_rings():
+                    for ring, col in rings:
+                        ring.setBackgroundDrawable(rounded(0, 20, dp(2), accent) if st["color"] == col else rounded(0, 20))
+                for col in PRESETS:
+                    ring = _FL(act)
+                    dot = View(act)
+                    dot.setBackgroundDrawable(rounded(col if col != 0 else muted, 14))
+                    ring.addView(dot, _FL.LayoutParams(dp(28), dp(28), Gravity.CENTER))
+                    crow.addView(ring, JLinearLayout.LayoutParams(0, dp(40), 1.0))
+                    rings.append((ring, col))
+                ccard.addView(crow, lp(-1, -2))
+
+                ccard.addView(tv(L.g("del_hue"), 12, muted), lp(-1, -2, 6, 8, 0, 2))
+                HUES = [hsv_color(i / 6.0, 1.0, 1.0) for i in range(7)]
+                def grad(colors):
+                    g = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, jarray(jint)([int(c) for c in colors]))
+                    g.setCornerRadius(float(dp(5)))
+                    return g
+                def tone_color(h, f):
+                    if f <= 0.5:
+                        return hsv_color(h, 1.0, f * 2.0)
+                    return hsv_color(h, 1.0 - (f - 0.5) * 2.0, 1.0)
+                def pick_custom():
+                    st["color"] = tone_color(st["hue"], st["tone"])
+                    paint_rings()
+                    tone_set_thumb(st["color"])
+                    hue_set_thumb(hsv_color(st["hue"], 1.0, 1.0))
+                    commit(delay=120)
+                def on_hue(f):
+                    st["hue"] = min(f, 0.9999)
+                    tone_track.setBackgroundDrawable(grad([hsv_color(st["hue"], 1.0, 0.0), hsv_color(st["hue"], 1.0, 1.0), hsv_color(st["hue"], 0.0, 1.0)]))
+                    pick_custom()
+                def on_tone(f):
+                    st["tone"] = f
+                    pick_custom()
+                hue_area, hue_set, hue_set_thumb, hue_track = make_slider(grad(HUES), st["hue"], hsv_color(st["hue"], 1.0, 1.0), on_hue)
+                ccard.addView(hue_area, lp(-1, dp(30), 6, 0, 6, 0))
+                ccard.addView(tv(L.g("del_tone"), 12, muted), lp(-1, -2, 6, 10, 0, 2))
+                tone_area, tone_set, tone_set_thumb, tone_track = make_slider(
+                    grad([hsv_color(st["hue"], 1.0, 0.0), hsv_color(st["hue"], 1.0, 1.0), hsv_color(st["hue"], 0.0, 1.0)]),
+                    st["tone"], tone_color(st["hue"], st["tone"]), on_tone)
+                ccard.addView(tone_area, lp(-1, dp(30), 6, 0, 6, 0))
+                root.addView(ccard, lp(-1, -2))
+
+                def make_col_click(col):
+                    class _ColClick(dynamic_proxy(View.OnClickListener)):
+                        def onClick(self, v):
+                            st["color"] = int(col)
+                            paint_rings()
+                            commit()
+                    return _ColClick()
+                for ring, col in rings:
+                    ring.setOnClickListener(make_col_click(col))
+
+                # ---------- прозрачность ----------
+                root.addView(section(L.g("del_opacity_title")), lp(-1, -2, 0, 16, 0, 6))
+                ocard = JLinearLayout(act)
+                ocard.setOrientation(JLinearLayout.VERTICAL)
+                ocard.setBackgroundDrawable(rounded(card_c, 12))
+                ocard.setPadding(dp(14), dp(12), dp(14), dp(10))
+                orow = JLinearLayout(act)
+                orow.setOrientation(JLinearLayout.HORIZONTAL)
+                orow.setGravity(Gravity.CENTER_VERTICAL)
+                otitle = tv(L.g("transparent_del"), 15, text_c)
+                otitle.setSingleLine(True)
+                orow.addView(otitle, JLinearLayout.LayoutParams(0, -2, 1.0))
+                val_tv = tv("", 14, accent, True)
+                val_tv.setMinWidth(dp(44))
+                val_tv.setGravity(Gravity.END)
+                orow.addView(val_tv, lp(-2, -2, 8, 0, 12, 0))
+                def on_toggle(v):
+                    st["op_on"] = bool(v)
+                    sync_op()
+                    commit(need_rebind=False)
+                toggle, toggle_set = make_toggle(st["op_on"], on_toggle)
+                orow.addView(toggle, JLinearLayout.LayoutParams(-2, -2))
+                ocard.addView(orow, lp(-1, -2))
+                def on_level(f):
+                    st["level"] = 10 + int(round(f * 90))
+                    sync_op()
+                    try:
+                        plugin._prefs().edit().putInt("del_opacity_level", int(st["level"])).apply()
+                    except Exception:
+                        pass
+                    apply_alpha()
+                def on_level_end(f):
+                    commit(need_rebind=False)
+                op_area, op_set, op_thumb, op_track = make_slider(rounded(with_alpha(muted, 0x55), 5), (st["level"] - 10) / 90.0, accent, on_level, on_level_end, filled=True)
+                ocard.addView(op_area, lp(-1, dp(30), 0, 6, 0, 0))
+                root.addView(ocard, lp(-1, -2))
+
+                def sync_op():
+                    val_tv.setText(str(st["level"]) + "%")
+                    val_tv.setAlpha(jfloat(1.0 if st["op_on"] else 0.35))
+                    op_area.setAlpha(jfloat(1.0 if st["op_on"] else 0.35))
+                    op_area.setEnabled(st["op_on"])
+
+                # ---------- диалог (полноэкранный) ----------
+                dlg = Dialog(act)
+                dlg.requestWindowFeature(1)
+                container = JLinearLayout(act)
+                container.setOrientation(JLinearLayout.VERTICAL)
+                container.setBackgroundColor(s32(dlg_bg))
+                title = tv(L.g("del_customize"), 18, text_c, True)
+                title.setPadding(dp(20), dp(16), dp(20), dp(10))
+                container.addView(title, lp(-1, -2))
+                sv = ScrollView(act)
+                sv.setVerticalScrollBarEnabled(False)
+                sv.addView(root, ViewGroup.LayoutParams(-1, -2))
+                container.addView(sv, JLinearLayout.LayoutParams(-1, 0, 1.0))
+                foot = JLinearLayout(act)
+                foot.setOrientation(JLinearLayout.HORIZONTAL)
+                foot.setGravity(Gravity.CENTER_VERTICAL)
+                foot.setPadding(dp(16), dp(4), dp(16), dp(12))
+                reset = tv(L.g("del_reset"), 14, muted, True)
+                reset.setPadding(dp(8), dp(10), dp(8), dp(10))
+                foot.addView(reset, JLinearLayout.LayoutParams(0, -2, 1.0))
+                done = tv(L.g("done"), 14, accent, True)
+                done.setPadding(dp(14), dp(10), dp(14), dp(10))
+                foot.addView(done, lp(-2, -2))
+                container.addView(foot, lp(-1, -2))
+
+                class _ResetL(dynamic_proxy(View.OnClickListener)):
+                    def onClick(self, v):
+                        st["icon"] = True
+                        st["label"] = ""
+                        st["color"] = 0
+                        st["op_on"] = True
+                        st["level"] = DEF_LEVEL
+                        edit.setText("")
+                        toggle_set(True)
+                        op_set((DEF_LEVEL - 10) / 90.0)
+                        sync_seg()
+                        paint_rings()
+                        sync_op()
+                        commit()
+                reset.setOnClickListener(_ResetL())
+                class _DoneL(dynamic_proxy(View.OnClickListener)):
+                    def onClick(self, v):
+                        dlg.dismiss()
+                done.setOnClickListener(_DoneL())
+
+                sync_seg()
+                paint_rings()
+                sync_op()
+                apply_alpha()
+
+                dlg.setContentView(container, ViewGroup.LayoutParams(-1, -1))
+                win = dlg.getWindow()
+                win.setBackgroundDrawable(ColorDrawable(s32(dlg_bg)))
+                win.setSoftInputMode(16)
+                dlg.setCanceledOnTouchOutside(False)
+                dlg.show()
+                win.setLayout(-1, -1)
+            except Exception as e:
+                log(f"[MAX] del customize dialog: {e}")
+                try:
+                    ApplicationLoader.applicationContext.getSharedPreferences(PREFS_NAME, 0).edit().putBoolean("open_del_cust", True).apply()
+                    plugin.dex.call("pyFlushConfig")
+                except Exception:
+                    pass
+        run_on_ui_thread(_ui)
 
     def _ps(self):
         # Вкладка Шпиона по структуре re:extera: мастер-выключатель сохранения
@@ -8908,7 +9514,7 @@ class MaxReExteraPlugin(BasePlugin):
             Switch(key="save_attach_channels", text=L.g("save_attach_channels"), default=True, link_alias="spy_attach_channels"),
             Text(text=L.g("attach_folder"), icon="msg_folder", subtext=plugin._get_current_folder_display(), on_click=plugin._pick_attach_folder, link_alias="spy_attach_folder"),
             Text(text=L.g("attach_folder_reset"), icon="msg_reset", on_click=plugin._reset_attach_folder, link_alias="spy_attach_folder_reset"),
-            Selector(key="max_folder_size", text=L.g("max_folder"), default=2, items=["300 MB", "1 GB", "2 GB", "4 GB", "8 GB", "16 GB", "No limit"], link_alias="spy_max_folder"),
+            Text(text=L.g("max_folder"), icon="msg_folder", subtext=plugin._cache_limit_label(), on_click=lambda v: plugin._show_cache_limit(), link_alias="spy_max_folder"),
             Selector(key="auto_cleanup_age", text=L.g("auto_cleanup"), default=0, items=["Off", "3 days", "7 days", "14 days", "30 days", "90 days"], link_alias="spy_auto_cleanup"),
             Text(text=L.g("browse_attachments"), icon="msg_gallery", subtext=L.g("browse_attachments_sub"), on_click=plugin._show_browse_attachments, link_alias="spy_browse_attachments"),
             Text(text=L.g("import_from_file"), icon="msg_import", subtext=L.g("import_from_file_sub"), on_click=plugin._import_from_file_picker, link_alias="spy_import_file"),
@@ -8918,6 +9524,273 @@ class MaxReExteraPlugin(BasePlugin):
             Switch(key="save_last_online", text=L.g("save_last_seen"), default=False, subtext=L.g("save_last_seen_sub"), on_change=self._on_save_last_online_change, link_alias="spy_last_online"),
         ]
         return items
+
+    def _cache_limit_label(self):
+        try:
+            return _FOLDER_LABELS[_folder_limit_index(self._prefs())]
+        except Exception:
+            return _FOLDER_LABELS[_FOLDER_DEFAULT_IDX]
+
+    def _show_cache_limit(self):
+        plugin = self
+        def _ui():
+            try:
+                frag = get_last_fragment()
+                if not frag or not frag.getParentActivity():
+                    return
+                act = frag.getParentActivity()
+                from android.graphics.drawable import GradientDrawable
+                from android.animation import ValueAnimator
+                from android.view.animation import PathInterpolator
+                from android.widget import FrameLayout as _FL
+                dp = AndroidUtilities.dp
+                accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText)
+                muted = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText)
+                bg = Theme.getColor(Theme.key_dialogBackground)
+                rest_col = (muted & 0x00FFFFFF) | 0x40000000
+                dot_rest = (muted & 0x00FFFFFF) | 0xAA000000
+                n = len(_FOLDER_LABELS)
+                start_idx = _folder_limit_index(plugin._prefs())
+
+                def _s32(c):
+                    c &= 0xFFFFFFFF
+                    return c - 0x100000000 if c >= 0x80000000 else c
+
+                rest_col = _s32(rest_col)
+                dot_rest = _s32(dot_rest)
+
+                def mix(c1, c2, t):
+                    t = max(0.0, min(1.0, t))
+                    out = 0
+                    for sh in (24, 16, 8, 0):
+                        a1 = (c1 >> sh) & 0xFF
+                        a2 = (c2 >> sh) & 0xFF
+                        out |= (int(a1 + (a2 - a1) * t) & 0xFF) << sh
+                    if out >= 0x80000000:
+                        out -= 0x100000000
+                    return out
+
+                def pill(color, radii=None, r=None):
+                    g = GradientDrawable()
+                    g.setColor(_s32(color))
+                    if radii is not None:
+                        g.setCornerRadii(jarray(jfloat)([float(x) for x in radii]))
+                    else:
+                        g.setCornerRadius(float(r))
+                    return g
+
+                d = AlertDialogBuilder(act)
+                d.set_title(L.g("cache_limit_title"))
+
+                wrap = JLinearLayout(act)
+                wrap.setOrientation(JLinearLayout.VERTICAL)
+                wrap.setPadding(dp(16), dp(4), dp(16), dp(4))
+
+                value_tv = TextView(act)
+                value_tv.setTextSize(34)
+                value_tv.setTypeface(AndroidUtilities.bold())
+                value_tv.setTextColor(accent)
+                value_tv.setGravity(Gravity.CENTER)
+                wrap.addView(value_tv, JLinearLayout.LayoutParams(-1, -2))
+
+                sub_tv = TextView(act)
+                sub_tv.setText(L.g("cache_limit_sub"))
+                sub_tv.setTextSize(13)
+                sub_tv.setTextColor(muted)
+                sub_tv.setGravity(Gravity.CENTER)
+                sub_tv.setPadding(0, dp(2), 0, dp(10))
+                wrap.addView(sub_tv, JLinearLayout.LayoutParams(-1, -2))
+
+                area = _FL(act)
+                wrap.addView(area, JLinearLayout.LayoutParams(-1, dp(76)))
+
+                TRACK_H, THUMB_W, THUMB_H, GAP, DOT = dp(10), dp(4), dp(30), dp(6), dp(4)
+                PAD = dp(16)
+                CY = dp(54)  # центр дорожки по вертикали
+                r = TRACK_H / 2.0
+                tiny = float(dp(2))
+                fill = View(act)
+                fill.setBackgroundDrawable(pill(accent, [r, r, tiny, tiny, tiny, tiny, r, r]))
+                rest = View(act)
+                rest.setBackgroundDrawable(pill(rest_col, [tiny, tiny, r, r, r, r, tiny, tiny]))
+                area.addView(rest, _FL.LayoutParams(0, TRACK_H))
+                area.addView(fill, _FL.LayoutParams(0, TRACK_H))
+                fill.setTranslationY(float(CY - TRACK_H // 2))
+                rest.setTranslationY(float(CY - TRACK_H // 2))
+
+                dots, dot_bgs = [], []
+                for _ in range(n):
+                    dv = View(act)
+                    dbg = pill(dot_rest, r=DOT / 2.0)
+                    dv.setBackgroundDrawable(dbg)
+                    area.addView(dv, _FL.LayoutParams(DOT, DOT))
+                    dv.setTranslationY(float(CY - DOT // 2))
+                    dots.append(dv)
+                    dot_bgs.append(dbg)
+
+                thumb = View(act)
+                thumb.setBackgroundDrawable(pill(accent, r=THUMB_W / 2.0))
+                area.addView(thumb, _FL.LayoutParams(THUMB_W, THUMB_H))
+                thumb.setTranslationY(float(CY - THUMB_H // 2))
+
+                tvs = []
+                for text in _FOLDER_LABELS:
+                    tv = TextView(act)
+                    tv.setText(text)
+                    tv.setTextSize(12)
+                    tv.setTypeface(AndroidUtilities.bold())
+                    tv.setSingleLine(True)
+                    tv.setTextColor(muted)
+                    tv.measure(0, 0)
+                    area.addView(tv, _FL.LayoutParams(-2, -2))
+                    tv.setTranslationY(float(dp(6)))
+                    tvs.append(tv)
+
+                st = {"pos": 0.0, "idx": -1, "w": 0, "anim": None, "drag": False, "t0": 0.0}
+                ease = PathInterpolator(jfloat(0.22), jfloat(1.0), jfloat(0.36), jfloat(1.0))
+
+                def x_of(p):
+                    span = st["w"] - 2 * PAD
+                    return PAD + p * span / float(n - 1)
+
+                def render(p):
+                    w = st["w"]
+                    if w <= 0:
+                        return
+                    st["pos"] = p
+                    x = x_of(p)
+                    tl = PAD - dp(6)
+                    tr = w - PAD + dp(6)
+                    lp = fill.getLayoutParams()
+                    lp.width = max(0, int(x - GAP - tl))
+                    fill.setLayoutParams(lp)
+                    fill.setTranslationX(float(tl))
+                    left = x + GAP
+                    lp2 = rest.getLayoutParams()
+                    lp2.width = max(0, int(tr - left))
+                    rest.setLayoutParams(lp2)
+                    rest.setTranslationX(float(left))
+                    thumb.setTranslationX(float(x - THUMB_W / 2.0))
+                    for k in range(n):
+                        kx = x_of(float(k))
+                        dots[k].setTranslationX(float(kx - DOT / 2.0))
+                        dot_bgs[k].setColor(mix(dot_rest, bg, (x - GAP - kx) / float(dp(8))))
+                        dots[k].setAlpha(max(0.0, min(1.0, (abs(kx - x) - dp(4)) / float(dp(8)))))
+                        near = max(0.0, 1.0 - abs(p - k))
+                        tv = tvs[k]
+                        tv.setTextColor(mix(muted, accent, near))
+                        sc = 1.0 + 0.14 * near
+                        tv.setScaleX(sc)
+                        tv.setScaleY(sc)
+                        tw = tv.getMeasuredWidth()
+                        tv.setTranslationX(float(max(0.0, min(float(w - tw), kx - tw / 2.0))))
+                    i = int(round(p))
+                    i = min(max(i, 0), n - 1)
+                    if i != st["idx"]:
+                        first = st["idx"] < 0
+                        st["idx"] = i
+                        value_tv.setText(_FOLDER_LABELS[i])
+                        if not first:
+                            value_tv.setAlpha(0.0)
+                            value_tv.setTranslationY(float(dp(8)))
+                            value_tv.animate().alpha(1.0).translationY(0.0).setDuration(170).setInterpolator(ease).start()
+                            if st["drag"]:
+                                try:
+                                    area.performHapticFeedback(4)
+                                except Exception:
+                                    pass
+
+                class _AnimL(dynamic_proxy(ValueAnimator.AnimatorUpdateListener)):
+                    def onAnimationUpdate(self, anim):
+                        render(float(anim.getAnimatedValue()))
+
+                def go(target, dur):
+                    old = st["anim"]
+                    if old is not None:
+                        try:
+                            old.cancel()
+                        except Exception:
+                            pass
+                    if abs(target - st["pos"]) < 0.001:
+                        render(float(target))
+                        return
+                    an = ValueAnimator.ofFloat(jfloat(st["pos"]), jfloat(target))
+                    an.setDuration(int(dur))
+                    an.setInterpolator(ease)
+                    an.addUpdateListener(_AnimL())
+                    st["anim"] = an
+                    an.start()
+
+                def press(on):
+                    thumb.animate().scaleX(1.7 if on else 1.0).scaleY(1.12 if on else 1.0).setDuration(150).setInterpolator(ease).start()
+
+                def pos_from(x):
+                    span = max(1.0, float(st["w"] - 2 * PAD))
+                    return max(0.0, min(float(n - 1), (x - PAD) / span * (n - 1)))
+
+                class _TouchL(dynamic_proxy(View.OnTouchListener)):
+                    def onTouch(self, v, ev):
+                        a = ev.getActionMasked()
+                        p = pos_from(float(ev.getX()))
+                        if a == 0:
+                            try:
+                                v.getParent().requestDisallowInterceptTouchEvent(True)
+                            except Exception:
+                                pass
+                            st["drag"] = True
+                            st["t0"] = _time.time()
+                            press(True)
+                            go(p, 190)
+                        elif a == 2:
+                            if _time.time() - st["t0"] < 0.19:
+                                go(p, 120)  # догоняем палец плавно, без рывка
+                            else:
+                                old = st["anim"]
+                                if old is not None:
+                                    try:
+                                        old.cancel()
+                                    except Exception:
+                                        pass
+                                render(p)
+                        elif a == 1 or a == 3:
+                            st["drag"] = False
+                            press(False)
+                            go(float(min(max(int(round(st["pos"])), 0), n - 1)), 380)
+                        return True
+                area.setOnTouchListener(_TouchL())
+
+                class _LayoutL(dynamic_proxy(View.OnLayoutChangeListener)):
+                    def onLayoutChange(self, v, l, t, rr, b, ol, ot, orr, ob):
+                        w = int(rr - l)
+                        if w <= 0 or w == st["w"]:
+                            return
+                        first = st["w"] == 0
+                        st["w"] = w
+                        if first:
+                            render(0.0)
+                            go(float(start_idx), 720)  # плавное появление до текущего значения
+                        else:
+                            render(st["pos"])
+                area.addOnLayoutChangeListener(_LayoutL())
+
+                d.set_view(wrap)
+                def _on_save(dlg, w):
+                    idx = min(max(int(round(st["pos"])), 0), n - 1)
+                    plugin.set_setting("cache_limit", idx, reload_settings=True)
+                    plugin._sc.pop("cache_limit", None)
+                    try:
+                        plugin._prefs().edit().putInt("cache_limit", idx).apply()
+                    except Exception:
+                        pass
+                    threading.Thread(target=_enforce_folder_limit, daemon=True).start()
+                    BulletinHelper.show_info(L.g("saved"))
+                    dlg.dismiss()
+                d.set_positive_button(L.g("save"), _on_save)
+                d.set_negative_button(L.g("cancel"), lambda dlg, w: dlg.dismiss())
+                d.show()
+            except Exception as e:
+                log(f"[MAX] cache limit dialog: {e}")
+        run_on_ui_thread(_ui)
 
     def _wipe_presence(self):
         self._presence_records = {}
@@ -9446,5 +10319,6 @@ __plugin__ = MaxReExteraPlugin
 
 
 # __DEX_BEGIN__
+_DEX_PAYLOAD = ""
 # __DEX_END__
 

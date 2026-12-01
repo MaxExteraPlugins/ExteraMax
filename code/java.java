@@ -636,9 +636,9 @@ public class Main {
         }
     }
 
-    public static final String VERSION = "1.2.45";
+    public static final String VERSION = "1.2.46";
 
-    public static final int VERSION_CODE = 165;
+    public static final int VERSION_CODE = 166;
 
     private static final java.util.concurrent.ExecutorService BG_EXEC = java.util.concurrent.Executors.newCachedThreadPool();
 
@@ -11910,7 +11910,7 @@ private void go() throws Exception {
                     if ("createMenu".equals(name) || "fillMessageMenu".equals(name) || "processSelectedOption".equals(name) || "addToSelectedMessages".equals(name) || "openForward".equals(name)) {
                         m.setAccessible(true);
                         this.hooks.add(XposedBridge.hookMethod(m, new XC_MethodHook() {
-                            private final List<TLRPC.Message> hidden = new ArrayList<>();
+                            private final ThreadLocal<java.util.ArrayDeque<List<TLRPC.Message>>> hiddenStack = new ThreadLocal<>();
                             private Boolean origReadDatesPrivate = null;
                             private Integer origExpirePeriod = null;
                             private ChatActivity currentCa = null;
@@ -11937,7 +11937,7 @@ private void go() throws Exception {
                                         }
                                     }
                                     if (!Main.cfg.b("bypass_noforward", false)) return;
-                                    hidden.clear();
+                                    List<TLRPC.Message> hidden = new ArrayList<>();
                                     if (param.args != null) {
                                         for (Object a : param.args) {
                                             if (a instanceof MessageObject) {
@@ -11949,6 +11949,12 @@ private void go() throws Exception {
                                             }
                                         }
                                     }
+                                    java.util.ArrayDeque<List<TLRPC.Message>> st = hiddenStack.get();
+                                    if (st == null) {
+                                        st = new java.util.ArrayDeque<>();
+                                        hiddenStack.set(st);
+                                    }
+                                    st.push(hidden);
                                 } catch (Throwable t) {}
                             }
 
@@ -12011,10 +12017,14 @@ private void go() throws Exception {
                                         }
                                         currentCa = null;
                                     }
-                                    for (TLRPC.Message msg : hidden) {
-                                        if (msg != null) msg.noforwards = true;
+                                    java.util.ArrayDeque<List<TLRPC.Message>> st = hiddenStack.get();
+                                    if (st != null && !st.isEmpty()) {
+                                        List<TLRPC.Message> hidden = st.pop();
+                                        for (TLRPC.Message msg : hidden) {
+                                            if (msg != null) msg.noforwards = true;
+                                        }
+                                        if (st.isEmpty()) hiddenStack.remove();
                                     }
-                                    hidden.clear();
                                 } catch (Throwable t) {}
                             }
                         }));
