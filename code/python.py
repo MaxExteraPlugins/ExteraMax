@@ -59,7 +59,7 @@ __id__ = "ExteraMax"
 __name__ = "ExteraMax"
 __description__ = "[EN]: Updated version of the «re:extera» plugin («ghost» mode, spy features, message filters, and much more).\n\n[RU]: Обновленная версия плагина «re:extera» (режим «призрака», функции шпиона, фильтры сообщений и многое другое)."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.5.49"
+__version__ = "1.5.50"
 __icon__ = "MaxExteraPluginsStickers/30"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.8.1"
@@ -6571,9 +6571,6 @@ class MaxReExteraPlugin(BasePlugin):
     def _is_removed_any(self, mo):
         try:
             if bool(getattr(mo, "deleted", False)):
-                return True
-            owner = getattr(mo, "messageOwner", None)
-            if owner is not None and (_int(getattr(owner, "flags", 0), 0) & FLAG_DELETED) != 0:
                 return True
             did = int(mo.getDialogId())
             mid = int(mo.getId())
