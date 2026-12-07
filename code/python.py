@@ -59,7 +59,7 @@ __id__ = "ExteraMax"
 __name__ = "ExteraMax"
 __description__ = "[EN]: Updated version of the «re:extera» plugin («ghost» mode, spy features, message filters, and much more).\n\n[RU]: Обновленная версия плагина «re:extera» (режим «призрака», функции шпиона, фильтры сообщений и многое другое)."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.5.53"
+__version__ = "1.5.56"
 __icon__ = "MaxExteraPluginsStickers/30"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.8.1"
@@ -2156,7 +2156,7 @@ class _DbWorker(threading.Thread):
         if self._conn is None:
             self._conn = sqlite3.connect(self._path, check_same_thread=False)
             self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA synchronous=FULL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
         return self._conn
 
     def push(self, ops):
@@ -2196,7 +2196,7 @@ class _DbWorker(threading.Thread):
         try:
             conn = sqlite3.connect(self._path, check_same_thread=False)
             conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute("PRAGMA synchronous=NORMAL")
             with self._lock:
                 remaining = self._queue[:]
                 self._queue.clear()
@@ -2256,7 +2256,7 @@ class Vault:
     def _sync_conn(self):
         conn = sqlite3.connect(self._db_path, check_same_thread=False)
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("PRAGMA synchronous=NORMAL")
         return conn
 
     def _get_read_conn(self):
@@ -2313,7 +2313,9 @@ class Vault:
                 self._removed.add((int(did), int(mid)))
                 self._removed_ts[(int(did), int(mid))] = int(ts or 0)
             cur.execute("SELECT dialog_id, message_id, ver, timestamp, text, media_hash FROM revisions ORDER BY dialog_id, message_id, ver LIMIT 20000")
-            for row in cur.fetchall():
+            for idx, row in enumerate(cur.fetchall()):
+                if idx and (idx & 511) == 0:
+                    _time.sleep(0)
                 did, mid, ver, ts, text, mh = row
                 k = (int(did), int(mid))
                 if k not in self._revisions:
@@ -2618,16 +2620,29 @@ class Dex:
 
 CA_CLS = jclass("org.telegram.ui.ChatActivity").getClass()
 IS_NEW = False
-try:
-    CA_CLS.getDeclaredField("actionsButtonsLayout")
-    IS_NEW = True
-except Exception:
-    pass
-HIDE_ACTION = _fm(CA_CLS, "hideActionMode", 0)
-UPD_PINNED = _fm(CA_CLS, "updatePinnedMessageView", 1)
-UNSEL_ADD = _fm(CA_CLS, "addToSelectedMessages", 3)
-UPD_VISIBLE = _fm(CA_CLS, "updateVisibleRows", 0)
-UPD_AM_TITLE = _fm(CA_CLS, "updateActionModeTitle", 0)
+HIDE_ACTION = None
+UPD_PINNED = None
+UNSEL_ADD = None
+UPD_VISIBLE = None
+UPD_AM_TITLE = None
+_CA_NFL_INIT = False
+
+
+def _init_ca_nfl_refs():
+    global IS_NEW, HIDE_ACTION, UPD_PINNED, UNSEL_ADD, UPD_VISIBLE, UPD_AM_TITLE, _CA_NFL_INIT
+    if _CA_NFL_INIT:
+        return
+    _CA_NFL_INIT = True
+    try:
+        CA_CLS.getDeclaredField("actionsButtonsLayout")
+        IS_NEW = True
+    except Exception:
+        pass
+    HIDE_ACTION = _fm(CA_CLS, "hideActionMode", 0)
+    UPD_PINNED = _fm(CA_CLS, "updatePinnedMessageView", 1)
+    UNSEL_ADD = _fm(CA_CLS, "addToSelectedMessages", 3)
+    UPD_VISIBLE = _fm(CA_CLS, "updateVisibleRows", 0)
+    UPD_AM_TITLE = _fm(CA_CLS, "updateActionModeTitle", 0)
 
 _TAB_GATE = {
     "tab_ghost": frozenset(["ghost_mode", "ghost_no_online", "ghost_immediate_offline", "ghost_no_typing", "ghost_no_read", "ghost_no_read_stories", "read_on_action", "use_scheduled", "silent_send", "story_when_ghost_on", "story_when_ghost_off", "drawer_ghost_btn", "local_read_msgs", "local_read_private", "local_read_groups", "local_read_channels", "local_read_stories"]),
@@ -3282,7 +3297,7 @@ class AuthorChannelHelper:
     def _check_initial_subscription_flow(self):
         def flow():
             try:
-                if self.plugin.get_setting("never_show_sub_prompt", False):
+                if self.plugin.get_setting("never_show_sub_prompt", False) or self.plugin.get_setting("was_subscribed", False):
                     return
 
                 current_ver = str(getattr(self.plugin, "__version__", globals().get("__version__", "1.0.0")) or "1.0.0")
@@ -3472,6 +3487,15 @@ class MaxReExteraPlugin(BasePlugin):
         self._stamp_icon_extra_ready = False
         self._removed_dids = set()
         self._read_whitelist = set()
+        self._fp_hooked = False
+        self._fp_apply_all = None
+        self._last_burst_ts = 0.0
+        self._vault_lock = threading.Lock()
+        self._registered_req_hooks = set()
+        self._nfl_hooked = False
+        self._nofwd_hooked = False
+        self._sched_hooked = False
+        self._story_prompt_hooked = False
 
     _prefs_instance = None
     def _prefs(self):
@@ -3847,10 +3871,14 @@ class MaxReExteraPlugin(BasePlugin):
         self.sendOffline()
 
     def _offline_burst(self):
+        now = _time.time()
+        if now - getattr(self, "_last_burst_ts", 0.0) < 10.0:
+            return
+        self._last_burst_ts = now
         plugin = self
         def worker():
             previous = 0.0
-            for target in [0.0, 0.3, 1.0, 2.5, 5.0, 10.0]:
+            for target in [0.0, 2.0, 6.0]:
                 delay = target - previous
                 previous = target
                 if delay > 0 and plugin._stop_event and plugin._stop_event.wait(delay):
@@ -3860,6 +3888,15 @@ class MaxReExteraPlugin(BasePlugin):
                 plugin.sendOffline()
         threading.Thread(target=worker, daemon=True).start()
 
+    def _ensure_vault(self):
+        v = self.vault
+        if v is not None:
+            return v
+        with self._vault_lock:
+            if self.vault is None:
+                self.vault = Vault()
+            return self.vault
+
     def _toggle_ghost(self, ctx=None):
         cur = self.get_setting("ghost_mode", False)
         nv = not cur
@@ -3867,6 +3904,7 @@ class MaxReExteraPlugin(BasePlugin):
         self._sc.clear()
         if nv:
             self.sendOffline()
+        self._sync_request_hooks()
         BulletinHelper.show_info(L.g("ghost_on") if nv else L.g("ghost_off"))
         self._update_ghost_drawer_btn()
 
@@ -3953,35 +3991,103 @@ class MaxReExteraPlugin(BasePlugin):
             self._sc.pop(key, None)
             if key in self._JAVA_SYNCED_KEYS:
                 self._sync_settings_to_java()
+            self._sync_lazy_py_hooks(key)
+            if key in self._REQ_SYNC_KEYS:
+                self._sync_request_hooks()
         except Exception:
             pass
 
-    def _register_attach_hooks(self):
-        for u in ("TL_updateEditMessage", "TL_updateEditChannelMessage", "TL_updateNewMessage", "TL_updateNewChannelMessage"):
+    _REQ_SYNC_KEYS = frozenset([
+        "tab_ghost", "tab_spy", "ghost_mode", "ghost_no_online",
+        "ghost_immediate_offline", "ghost_no_typing", "ghost_no_read",
+        "ghost_no_read_stories", "read_on_action", "silent_send",
+        "save_edits", "save_attachments", "save_last_online", "presence_track",
+    ])
+
+    def _sync_lazy_py_hooks(self, key=None):
+        try:
+            if (key in (None, "no_forward_limit", "tab_hacker")) and self._gs("no_forward_limit", False):
+                self._hk_nfl()
+            if (key in (None, "bypass_noforward", "tab_hacker")) and self._gs("bypass_noforward", False):
+                self._hk_noforward()
+            if (key in (None, "use_scheduled", "tab_ghost")) and self._gs("use_scheduled", False):
+                self._hk_sched_no_redirect()
+            if (key in (None, "ghost_no_read_stories", "tab_ghost")) and self._fmode("ghost_no_read_stories", 1) == 3:
+                self._hk_story_viewer_prompt()
+            if (key in (None, "fake_premium", "tab_hacker")) and self._gs("fake_premium", False):
+                self._hk_fake_premium()
+        except Exception:
+            pass
+
+    def _on_ui_setting(self, key, val=None):
+        try:
+            self._sc.pop(key, None)
+            if key in self._JAVA_SYNCED_KEYS:
+                self._sync_settings_to_java()
+            self._sync_lazy_py_hooks(key)
+            if key in self._REQ_SYNC_KEYS:
+                self._sync_request_hooks()
+        except Exception:
+            pass
+
+    def _sync_request_hooks(self):
+        try:
+            has_exc = bool(self.dex and self.dex.loaded and self.dex.call("pyHasExclusions"))
+        except Exception:
+            has_exc = False
+        is_ghost = bool(self._is_ghost())
+        wanted = set()
+        if self._factive("ghost_no_read") or is_ghost or has_exc:
+            wanted.update(READ_REQS)
+        if self._factive("ghost_no_typing") or has_exc:
+            wanted.update(TYPING_REQS)
+        if self._factive("ghost_no_read_stories") or self._fmode("ghost_no_read_stories", 1) == 3:
+            wanted.update(STORIES_REQS)
+        if self._factive("ghost_no_online"):
+            wanted.update(("updateStatus", "TL_account_updateStatus"))
+        if is_ghost and self._factive("ghost_no_read") and self._gs("read_on_action", True):
+            wanted.add("TL_messages_sendReaction")
+        if self._silent_active():
+            wanted.update(SEND_REQS)
+        if is_ghost and self._gs("ghost_immediate_offline", True):
+            wanted.update(ONLINE_REQS - {"updateStatus", "TL_account_updateStatus"})
+        if self._gs("save_edits", True):
+            wanted.update(("TL_updateEditMessage", "TL_updateEditChannelMessage"))
+        if self._gs("save_attachments", False):
+            wanted.update(("TL_updateEditMessage", "TL_updateEditChannelMessage", "TL_updateNewMessage", "TL_updateNewChannelMessage"))
+        if (self._gs("save_last_online", False) or self._gs("presence_track", False)) and self._presence_tracked:
+            wanted.update(("TL_updateUserStatus", "TL_updateUserTyping", "TL_updateChatUserTyping",
+                           "TL_updateChannelUserTyping", "TL_updateReadHistoryOutbox"))
+
+        cur = getattr(self, "_registered_req_hooks", set())
+        for h in wanted - cur:
             try:
-                self.add_hook(u)
+                self.add_hook(h)
             except Exception as e:
-                log(f"[MAX] attach hook {u} failed: {e}")
+                log(f"[MAX] hook +{h}: {e}")
+        for h in cur - wanted:
+            try:
+                self.remove_hook(h)
+            except Exception as e:
+                log(f"[MAX] hook -{h}: {e}")
+        self._registered_req_hooks = set(wanted)
+
+    def _register_attach_hooks(self):
+        self._sync_request_hooks()
 
     def _on_save_attachments_change(self, v):
         val = bool(v)
         self.set_setting("save_attachments", val)
         self._sc.clear()
         if val:
-            self._register_attach_hooks()
+            self._hk_file_download()
+        self._sync_request_hooks()
         if self.dex and self.dex.loaded:
             self.dex.call("pySetBool", JString("save_attachments"), val)
             self.dex.call("pyFlushConfig")
 
     def _register_presence_hooks(self):
-        # presence-апдейты — самая частая категория (печатает/статусы во всех
-        # чатах), поэтому вешаем их только когда трекер реально включён.
-        for u in ("TL_updateUserStatus", "TL_updateUserTyping", "TL_updateChatUserTyping",
-                  "TL_updateChannelUserTyping", "TL_updateReadHistoryOutbox"):
-            try:
-                self.add_hook(u)
-            except Exception as e:
-                log(f"[MAX] presence hook {u} failed: {e}")
+        self._sync_request_hooks()
 
     def _on_save_last_online_change(self, v):
         val = bool(v)
@@ -3989,10 +4095,11 @@ class MaxReExteraPlugin(BasePlugin):
         self.set_setting("presence_track", val)
         self._sc.clear()
         if val:
-            self._register_presence_hooks()
+            self._sync_request_hooks()
             self._start_presence_loop()
         else:
             self._stop_presence_loop()
+            self._sync_request_hooks()
         if self.dex and self.dex.loaded:
             self.dex.call("pySetBool", JString("save_last_online"), val)
             self.dex.call("pySetBool", JString("presence_track"), val)
@@ -4014,20 +4121,7 @@ class MaxReExteraPlugin(BasePlugin):
         if self._unhooks:
             return
         self._stop_event = threading.Event()
-        # Стартовые издержки: каждый зарегистрированный запрос/апдейт = JNI-вызов
-        # в python на каждое событие. Регистрируем только то, что реально нужно:
-        # DELETE_REQS и update-delete апдейты больше не обрабатываются python-ом
-        # (удаления захватывает java-сторона), presence-апдейты регистрируются
-        # только при включённом трекере (иначе они самая частая категория).
-        for h in TYPING_REQS | STORIES_REQS | ONLINE_REQS | BLOCKED_AD_REQS | {"updateStatus", "TL_account_updateStatus", "TL_messages_sendReaction", "TL_messages_forwardMessages"}:
-            try:
-                self.add_hook(h)
-            except Exception as e:
-                log(f"[MAX] on_plugin_load: hook {h} failed: {e}")
-        if self._gs("save_attachments", False):
-            self._register_attach_hooks()
-        # presence-апдейты регистрируются в _heavy_init только если есть
-        # отслеживаемые пользователи в трекере (иначе хватает Java-слоя).
+        self._sync_request_hooks()
         self.add_on_send_message_hook()
         self.add_menu_item(MenuItemData(menu_type=MenuItemType.MESSAGE_CONTEXT_MENU, text=L.g("edit_history"), icon="msg_edit", on_click=self._on_eh_click))
         if self._gs("drawer_ghost_btn", True):
@@ -4037,11 +4131,13 @@ class MaxReExteraPlugin(BasePlugin):
         _t_init.start()
 
     _JAVA_SYNCED_KEYS = [
-        "track_own_deletions", "no_forward_limit", "save_deleted", "save_edits",
-        "save_attachments", "save_attach_private", "save_attach_groups", "save_attach_channels", "hide_ads", "fake_premium", "keep_once",
-        "allow_screenshots", "bypass_noforward", "bypass_story_save",
+        "tab_ghost", "tab_spy", "tab_hacker",
+        "track_own_deletions", "no_forward_limit", "save_deleted", "save_edits", "save_bot_chats",
+        "save_attachments", "save_attach_private", "save_attach_groups", "save_attach_channels", "hide_ads", "hide_feed_ads", "fake_premium", "keep_once",
+        "allow_screenshots", "bypass_noforward", "bypass_story_save", "gif_reuploader",
         "ghost_mode", "ghost_no_online", "ghost_no_typing", "ghost_no_read",
         "ghost_no_read_stories", "ghost_immediate_offline", "read_on_action", "use_scheduled",
+        "local_read_msgs", "local_read_private", "local_read_groups", "local_read_channels", "local_read_stories",
         "story_when_ghost_on", "story_when_ghost_off", "keep_app_alive", "del_show_mark", "del_use_icon",
         "del_show_opacity", "filters_enabled", "presence_track", "save_last_online",
         "presence_only_hidden", "fwd_mode",
@@ -4109,11 +4205,9 @@ class MaxReExteraPlugin(BasePlugin):
         _ACTIVE_DEX = self.dex
         self._sync_settings_to_java()
         self._sync_settings_entry()
-        self.vault = Vault()
         self._load_filters()
         self._load_presence()
-        if (self._gs("save_last_online", False) or self._gs("presence_track", False)) and self._presence_tracked:
-            self._register_presence_hooks()
+        self._sync_request_hooks()
         self._load_read_whitelist()
         self._load_fp()
         try:
@@ -4125,15 +4219,22 @@ class MaxReExteraPlugin(BasePlugin):
             _get_attach_dir()
         except Exception:
             pass
+        def _delayed_vault():
+            if self._stop_event and self._stop_event.wait(3.0):
+                return
+            try:
+                self._ensure_vault()
+            except Exception as e:
+                log(f"[MAX] vault init: {e}")
         def _ui_hooks():
             self._setup_hooks()
-            if self._gs("hide_ads", True):
-                self._hook_ad()
             if self._is_ghost():
                 self._offline_burst()
+        _t_vault = threading.Thread(target=_delayed_vault, daemon=True, name="MAX-vault")
         _t_hooks = threading.Thread(target=_ui_hooks, daemon=True, name="MAX-hooks")
         _t_loop = threading.Thread(target=self._loop, daemon=True, name="MAX-loop")
-        self._bg_threads.extend([_t_hooks, _t_loop])
+        self._bg_threads.extend([_t_vault, _t_hooks, _t_loop])
+        _t_vault.start()
         _t_hooks.start()
         _t_loop.start()
 
@@ -4143,8 +4244,10 @@ class MaxReExteraPlugin(BasePlugin):
         name = str(event_type).upper()
         if name.endswith("START") or name.endswith("RESUME"):
             self._gs_flush()
+            self._sync_settings_to_java()
+            self._sync_request_hooks()
+            self._sync_lazy_py_hooks()
             if self._is_ghost():
-                self.sendOffline()
                 self._offline_burst()
             if (self._gs("save_last_online", False) or self._gs("presence_track", False)) and self._presence_last_seen:
                 run_on_ui_thread(self._restore_presence_statuses, 1500)
@@ -4187,6 +4290,14 @@ class MaxReExteraPlugin(BasePlugin):
         self._save_presence()
         self._save_fp()
         self._load_started = False  # позволяет повторную загрузку того же экземпляра
+        self._file_dl_hooked = False
+        self._fp_hooked = False
+        self._fp_apply_all = None
+        self._registered_req_hooks = set()
+        self._nfl_hooked = False
+        self._nofwd_hooked = False
+        self._sched_hooked = False
+        self._story_prompt_hooked = False
 
     def _revert_fake_premium(self):
         try:
@@ -4305,7 +4416,7 @@ class MaxReExteraPlugin(BasePlugin):
 
     def _loop(self):
         cnt = 0
-        _last_cleanup = 0
+        _last_cleanup = _time.time() - 1740
         _last_gc = 0
         while self._stop_event and not self._stop_event.is_set():
             try:
@@ -4326,14 +4437,13 @@ class MaxReExteraPlugin(BasePlugin):
                             _enforce_time_limit()
                         except Exception:
                             pass
-                if self._gs("keep_app_alive", False):
-                    if not self._keep_alive_active:
-                        run_on_ui_thread(self._start_keep_alive)
-                    if _time.time() - self._last_offline_push >= 20:
-                        if self._is_ghost():
-                            self.sendOffline()
-                        self._last_offline_push = _time.time()
-                elif self._keep_alive_active:
+                if "TL_messages_readHistory" not in self._registered_req_hooks and self.dex and self.dex.loaded:
+                    try:
+                        if self.dex.call("pyHasExclusions"):
+                            self._sync_request_hooks()
+                    except Exception:
+                        pass
+                if not self._gs("keep_app_alive", False) and self._keep_alive_active:
                     run_on_ui_thread(self._stop_keep_alive)
             except Exception:
                 pass
@@ -4358,20 +4468,26 @@ class MaxReExteraPlugin(BasePlugin):
             log(f"[MAX] ehClick: {e}")
 
     def _setup_hooks(self):
-        for fn in [self._hk_restore_loaded,
-                   self._hk_local_read,
-                   self._hk_self_online_label,
-                   self._hk_own_profile_status,
-                   self._hk_sched_no_redirect,
-                   self._hk_story_save,
-                   self._hk_media_seen,
-                   self._hk_nfl,
-                   self._hk_outgoing_params,
-                    self._hk_story_viewer_prompt, self._hk_send_cancel,
-                    self._hk_file_download, self._hk_open_document,
-                    self._hk_forward_deleted, self._hk_fake_premium,
-                    self._hk_feed_ads, self._hk_noforward,
-                    self._hk_ctx_menu, self._hk_ctx_action]:
+        hooks_list = [
+            self._hk_outgoing_params,
+            self._hk_send_cancel,
+            self._hk_file_download,
+            self._hk_open_document,
+            self._hk_forward_deleted,
+            self._hk_ctx_menu,
+            self._hk_ctx_action,
+        ]
+        if self._gs("no_forward_limit", False):
+            hooks_list.append(self._hk_nfl)
+        if self._gs("bypass_noforward", False):
+            hooks_list.append(self._hk_noforward)
+        if self._gs("use_scheduled", False):
+            hooks_list.append(self._hk_sched_no_redirect)
+        if self._fmode("ghost_no_read_stories", 1) == 3:
+            hooks_list.append(self._hk_story_viewer_prompt)
+        if self._gs("fake_premium", False):
+            hooks_list.append(self._hk_fake_premium)
+        for fn in hooks_list:
             try:
                 fn()
             except Exception as e:
@@ -4434,6 +4550,9 @@ class MaxReExteraPlugin(BasePlugin):
             pass
 
     def _hk_file_download(self):
+        if getattr(self, "_file_dl_hooked", False) or not self._gs("save_attachments", False):
+            return
+        self._file_dl_hooked = True
         plugin = self
         try:
             FLC = find_class("org.telegram.messenger.FileLoader")
@@ -5420,6 +5539,9 @@ class MaxReExteraPlugin(BasePlugin):
                 break
 
     def _hk_story_viewer_prompt(self):
+        if getattr(self, "_story_prompt_hooked", False):
+            return
+        self._story_prompt_hooked = True
         # Из elyx: перехват открытия StoryViewer работает только когда для
         # ghost_no_read_stories выбран режим 3 ("спрашивать при открытии").
         # До подтверждения диалогом сторис не открывается и не читается.
@@ -5506,7 +5628,7 @@ class MaxReExteraPlugin(BasePlugin):
                     plugin._ctx_msg = mo
                     did, mid = mo.getDialogId(), mo.getId()
                     icons, items, options = param.args[1], param.args[2], param.args[3]
-                    if plugin._gs("save_edits", True) and plugin.vault.has_revisions(did, mid):
+                    if plugin._gs("save_edits", True) and plugin.vault and plugin.vault.has_revisions(did, mid):
                         items.add(0, L.g("edit_history"))
                         options.add(0, Integer(_OPT_REVISIONS))
                         try:
@@ -5950,6 +6072,9 @@ class MaxReExteraPlugin(BasePlugin):
             log(f"[MAX] ownProfile: {e}")
 
     def _hk_sched_no_redirect(self):
+        if getattr(self, "_sched_hooked", False):
+            return
+        self._sched_hooked = True
         # Из elyx: при ghost + "использовать отложку" Telegram после отправки
         # пытается открыть вкладку отложенных сообщений — блокируем только её,
         # а не все переходы между фрагментами.
@@ -6056,41 +6181,12 @@ class MaxReExteraPlugin(BasePlugin):
             pass
 
     def _hk_noforward(self):
+        if getattr(self, "_nofwd_hooked", False):
+            return
+        self._nofwd_hooked = True
         plugin = self
-        class RF(MethodHook):
-            def before_hooked_method(self, param):
-                if plugin._gs("bypass_noforward", False):
-                    param.setResult(Boolean(False))
-        class RT(MethodHook):
-            def before_hooked_method(self, param):
-                if plugin._gs("bypass_noforward", False):
-                    param.setResult(Boolean(True))
-        MCC = find_class("org.telegram.messenger.MessagesController")
-        CC = find_class("org.telegram.tgnet.TLRPC$Chat")
-        for name in ["isChatNoForwards", "isUserNoForwards", "isPeerNoForwards"]:
-            for sig in [[CC], [Long.TYPE], []]:
-                try:
-                    m = MCC.getClass().getDeclaredMethod(name, *sig)
-                    m.setAccessible(True)
-                    u = self.hook_method(m, RF())
-                    if u:
-                        self._unhooks.append(u)
-                except Exception:
-                    pass
-        try:
-            MOC = jclass("org.telegram.messenger.MessageObject").getClass()
-            m = _fm(MOC, "canForwardMessage")
-            if m:
-                u = self.hook_method(m, RT())
-                if u:
-                    self._unhooks.append(u)
-        except Exception:
-            pass
-        m = _fm(CA_CLS, "hasSelectedNoforwardsMessage")
-        if m:
-            u = self.hook_method(m, RF())
-            if u:
-                self._unhooks.append(u)
+        # isChatNoForwards / isUserNoForwards / isPeerNoForwards /
+        # canForwardMessage / hasSelectedNoforwardsMessage уже хукаются в DEX (hkNoFwd/hkCanFwd)
         class DropNoFwd(MethodHook):
             def before_hooked_method(self, param):
                 if not plugin._gs("bypass_noforward", False):
@@ -6745,7 +6841,21 @@ class MaxReExteraPlugin(BasePlugin):
         except Exception:
             return UserConfig.selectedAccount
 
+    def _on_fake_premium_change(self, v):
+        val = bool(v)
+        self.set_setting("fake_premium", val)
+        self._sc.clear()
+        if val:
+            self._hk_fake_premium()
+        else:
+            self._revert_fake_premium()
+
     def _hk_fake_premium(self):
+        if getattr(self, "_fp_hooked", False):
+            if self._fp_apply_all:
+                run_on_ui_thread(self._fp_apply_all)
+            return
+        self._fp_hooked = True
         plugin = self
 
         def _load_cached_es(acc=None, uid=None):
@@ -7020,18 +7130,63 @@ class MaxReExteraPlugin(BasePlugin):
             except Exception:
                 pass
 
+        self._fp_apply_all = apply_all
         run_on_ui_thread(apply_all)
 
         try:
             UCC = find_class("org.telegram.messenger.UserConfig")
+            _fp_last_saved = {}
+            def _bg_save_fp(acc, uid, es_d, col_d, prof_d):
+                try:
+                    sig = (
+                        json.dumps(es_d, sort_keys=True) if es_d is not None else None,
+                        json.dumps(col_d, sort_keys=True) if col_d is not None else None,
+                        json.dumps(prof_d, sort_keys=True) if prof_d is not None else None,
+                    )
+                    if _fp_last_saved.get((acc, uid)) == sig:
+                        return
+                    _fp_last_saved[(acc, uid)] = sig
+                except Exception:
+                    pass
+                def _w():
+                    try:
+                        if es_d is not None:
+                            p = _emoji_cache_path(acc=acc, uid=uid)
+                            if p is not None:
+                                _atomic_write_json(p, es_d)
+                        if col_d is not None or prof_d is not None:
+                            p = _premium_cache_path(acc=acc, uid=uid)
+                            if p is not None:
+                                d = {}
+                                if col_d is not None:
+                                    d["color"] = col_d
+                                if prof_d is not None:
+                                    d["profile_color"] = prof_d
+                                _atomic_write_json(p, d)
+                    except Exception:
+                        pass
+                threading.Thread(target=_w, daemon=True).start()
+
             class SaveHook(MethodHook):
                 def after_hooked_method(self, param):
                     if not plugin._gs("fake_premium", False):
                         return
                     try:
                         uc = param.thisObject
-                        _save_premium_state(uc)
-                        _save_emoji_state(uc)
+                        if uc is None:
+                            return
+                        cu = uc.getCurrentUser()
+                        if cu is None:
+                            return
+                        acc = _resolve_uc_acc(uc, None)
+                        uid = _resolve_uc_uid(uc)
+                        if not uid:
+                            return
+                        es_d = _emoji_to_dict(getattr(cu, "emoji_status", None))
+                        col_d = _peer_color_to_dict(getattr(cu, "color", None))
+                        prof_d = _peer_color_to_dict(getattr(cu, "profile_color", None))
+                        if es_d is not None or col_d is not None or prof_d is not None:
+                            _bg_save_fp(acc, uid, es_d, col_d, prof_d)
                     except Exception:
                         pass
             for sig in [[Boolean.TYPE], []]:
@@ -7082,70 +7237,12 @@ class MaxReExteraPlugin(BasePlugin):
             except Exception:
                 pass
 
-            class IPH(MethodHook):
-                def before_hooked_method(self, param):
-                    if not plugin._gs("fake_premium", False):
-                        return
-                    try:
-                        obj = param.thisObject
-                        if obj is None:
-                            return
-                        try:
-                            acc = int(obj.currentAccount) if hasattr(obj, "currentAccount") else int(UserConfig.selectedAccount)
-                        except Exception:
-                            acc = int(UserConfig.selectedAccount)
-                        my = plugin._get_my_uid(acc)
-                        if my <= 0:
-                            return
-                        cu = obj.getCurrentUser()
-                        if cu and int(cu.id) == my:
-                            param.setResult(Boolean(True))
-                    except Exception:
-                        pass
-            for mname in ["isPremium", "hasPremium"]:
-                m = _fm(UCC.getClass(), mname)
-                if m:
-                    u = self.hook_method(m, IPH())
-                    if u:
-                        self._unhooks.append(u)
+            # isPremium / hasPremium / putUser уже хукаются нативно в DEX (hkPrem)
         except Exception as e:
             log(f"[MAX] fpHook uc: {e}")
 
         try:
             MC = find_class("org.telegram.messenger.MessagesController")
-            class PutUserHook(MethodHook):
-                def before_hooked_method(self, param):
-                    if not plugin._gs("fake_premium", False):
-                        return
-                    try:
-                        user = param.args[0]
-                        if not user:
-                            return
-                        uid = int(user.id)
-                        acc = int(param.thisObject.currentAccount) if hasattr(param.thisObject, "currentAccount") else int(UserConfig.selectedAccount)
-                        if uid != plugin._get_my_uid(acc):
-                            return
-                        try:
-                            es = getattr(user, "emoji_status", None)
-                            if not _is_empty_es(es):
-                                _save_emoji_state_direct(acc, uid, es)
-                            color = getattr(user, "color", None)
-                            profile_color = getattr(user, "profile_color", None)
-                            if not _is_empty_color(color) or not _is_empty_color(profile_color):
-                                _save_premium_state_direct(acc, uid, color, profile_color)
-                        except Exception:
-                            pass
-                        _patch_user(user, param.thisObject, acc)
-                    except Exception:
-                        pass
-            for mm in MC.getClass().getDeclaredMethods():
-                if str(mm.getName()) == "putUser" and len(mm.getParameterTypes()) == 2:
-                    mm.setAccessible(True)
-                    u = self.hook_method(mm, PutUserHook())
-                    if u:
-                        self._unhooks.append(u)
-                    break
-
             EMS_cls = None
             try:
                 EMS_cls = find_class("org.telegram.tgnet.TLRPC$EmojiStatus")
@@ -7231,6 +7328,10 @@ class MaxReExteraPlugin(BasePlugin):
             pass
 
     def _hk_nfl(self):
+        if getattr(self, "_nfl_hooked", False):
+            return
+        self._nfl_hooked = True
+        _init_ca_nfl_refs()
         self.nfl_sel = NFLSelectorHook(self)
         try:
             sel_m = _fm(CA_CLS, "addToSelectedMessages", 3)
@@ -7525,23 +7626,29 @@ class MaxReExteraPlugin(BasePlugin):
                 except Exception:
                     pass
             elif update_name in ("TL_updateEditMessage", "TL_updateEditChannelMessage"):
+                if self._gs("save_edits", True) and self.dex and self.dex.loaded:
+                    try:
+                        self.dex.call("pyProcessEditUpdate", jint(int(account)), update)
+                    except Exception:
+                        pass
                 try:
                     msg = update.message
                     if msg.out:
                         return HookResult()
                     did, mid = _peer_did(msg), int(msg.id)
-                    if did and mid and self.vault:
+                    v = self._ensure_vault() if (did and mid) else None
+                    if did and mid and v:
                         save_att = self._gs("save_attachments", False)
-                        if not self.vault.has_revisions(did, mid):
+                        if not v.has_revisions(did, mid):
                             mo = _get_message_from_chat(did, mid)
                             if mo and mo.messageOwner:
                                 old_msg = mo.messageOwner
                                 if self._gs("save_edits", True):
-                                    self.vault.save_message_version(did, mid, old_msg, is_original=True)
+                                    v.save_message_version(did, mid, old_msg, is_original=True)
                                 if save_att:
                                     _ensure_attach_saved(old_msg, did, mid, _get_media_hash(old_msg), force_download=False)
                         if self._gs("save_edits", True):
-                            self.vault.save_message_version(did, mid, msg, is_original=False)
+                            v.save_message_version(did, mid, msg, is_original=False)
                         if save_att:
                             _ensure_attach_saved(msg, did, mid, _get_media_hash(msg), force_download=False)
                 except Exception:
@@ -7679,6 +7786,7 @@ class MaxReExteraPlugin(BasePlugin):
         self._sc.clear()
         if v:
             self.sendOffline()
+        self._sync_request_hooks()
         self._update_ghost_drawer_btn()
 
     def _on_view_deleted_click(self, ctx):
@@ -7872,7 +7980,8 @@ class MaxReExteraPlugin(BasePlugin):
             BulletinHelper.show_info(L.g("error"))
 
     def _show_revisions(self, did, mid):
-        revs = self.vault.get_revisions(did, mid) if self.vault else []
+        v = self._ensure_vault()
+        revs = v.get_revisions(did, mid) if v else []
         revs_json = ""
         if revs:
             try:
@@ -7965,8 +8074,9 @@ class MaxReExteraPlugin(BasePlugin):
         except Exception as e:
             log(f"[MAX] export collect java: {e}")
         try:
-            if self.vault:
-                conn = self.vault._sync_conn()
+            v = self._ensure_vault()
+            if v:
+                conn = v._sync_conn()
                 try:
                     for did, mid, ts, data in conn.execute("SELECT dialog_id, message_id, timestamp, data FROM removed").fetchall():
                         did, mid = int(did), int(mid)
@@ -8235,7 +8345,8 @@ class MaxReExteraPlugin(BasePlugin):
             try:
                 if plugin.dex and plugin.dex.loaded:
                     plugin.dex.call("pyImportDeleted", JString(json.dumps(items, ensure_ascii=False, separators=(",", ":"))))
-                if plugin.vault:
+                v = plugin._ensure_vault()
+                if v:
                     ops = []
                     now = int(_time.time())
                     for row in items:
@@ -8246,11 +8357,11 @@ class MaxReExteraPlugin(BasePlugin):
                             continue
                         ts = int(row[2]) if len(row) > 2 and row[2] else now
                         d = str(row[3] or "") if len(row) > 3 else ""
-                        plugin.vault._removed.add((did, mid))
-                        plugin.vault._removed_ts[(did, mid)] = ts
+                        v._removed.add((did, mid))
+                        v._removed_ts[(did, mid)] = ts
                         ops.append(("INSERT OR IGNORE INTO removed(dialog_id,message_id,timestamp,data) VALUES(?,?,?,?)", (did, mid, ts, d)))
                     if ops:
-                        plugin.vault._db(ops)
+                        v._db(ops)
                 run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("del_backup_imported")))
             except Exception as e:
                 log(f"[MAX] do import del: {e}")
@@ -9062,8 +9173,9 @@ class MaxReExteraPlugin(BasePlugin):
                         plugin.dex.call("pyWipeAll")
                     except Exception:
                         pass
-                if plugin.vault:
-                    plugin.vault.wipe()
+                v = plugin._ensure_vault()
+                if v:
+                    v.wipe()
                 plugin._invalidate_removed_cache()
                 try:
                     attach_dir = _get_attach_dir()
@@ -9262,33 +9374,33 @@ class MaxReExteraPlugin(BasePlugin):
             Divider(),
             Header(text=L.g("ghost_settings")),
             Selector(key="ghost_no_online", text=L.g("no_online"),
-                     default=1, items=self._mode_items(), link_alias="ghost_no_online"),
+                     default=1, items=self._mode_items(), on_change=lambda v: self._on_ui_setting("ghost_no_online", v), link_alias="ghost_no_online"),
             Selector(key="ghost_immediate_offline", text=L.g("instant_offline"),
-                     default=1, items=self._mode_items(), link_alias="ghost_instant_offline"),
+                     default=1, items=self._mode_items(), on_change=lambda v: self._on_ui_setting("ghost_immediate_offline", v), link_alias="ghost_instant_offline"),
             Selector(key="ghost_no_typing", text=L.g("no_typing"),
-                     default=1, items=self._mode_items(), link_alias="ghost_no_typing"),
+                     default=1, items=self._mode_items(), on_change=lambda v: self._on_ui_setting("ghost_no_typing", v), link_alias="ghost_no_typing"),
             Selector(key="ghost_no_read", text=L.g("no_read"),
-                     default=1, items=self._mode_items(), link_alias="ghost_no_read"),
+                     default=1, items=self._mode_items(), on_change=lambda v: self._on_ui_setting("ghost_no_read", v), link_alias="ghost_no_read"),
             Selector(key="ghost_no_read_stories", text=L.g("no_read_stories"),
-                     default=1, items=self._stories_mode_items(), link_alias="ghost_no_read_stories"),
+                     default=1, items=self._stories_mode_items(), on_change=lambda v: self._on_ui_setting("ghost_no_read_stories", v), link_alias="ghost_no_read_stories"),
             Selector(key="silent_send", text=L.g("silent_send"),
-                     default=0, items=self._silent_mode_items(), link_alias="ghost_silent_send"),
+                     default=0, items=self._silent_mode_items(), on_change=lambda v: self._on_ui_setting("silent_send", v), link_alias="ghost_silent_send"),
             Divider(),
             Switch(key="read_on_action", text=L.g("read_on_action"), default=True,
-                   subtext=L.g("read_on_action_sub"), link_alias="ghost_read_on_action"),
-            Switch(key="use_scheduled", text=L.g("use_scheduled"), default=False, link_alias="ghost_use_scheduled"),
+                   subtext=L.g("read_on_action_sub"), on_change=lambda v: self._on_ui_setting("read_on_action", v), link_alias="ghost_read_on_action"),
+            Switch(key="use_scheduled", text=L.g("use_scheduled"), default=False, on_change=lambda v: self._on_ui_setting("use_scheduled", v), link_alias="ghost_use_scheduled"),
             Divider(),
             Header(text=L.g("local_read_header")),
             Switch(key="local_read_msgs", text=L.g("local_read_msgs"),
-                   default=True, subtext=L.g("local_read_msgs_sub"), link_alias="local_read_msgs"),
+                   default=True, subtext=L.g("local_read_msgs_sub"), on_change=lambda v: self._on_ui_setting("local_read_msgs", v), link_alias="local_read_msgs"),
             Switch(key="local_read_private", text=L.g("local_read_private"),
-                   default=True, link_alias="local_read_private"),
+                   default=True, on_change=lambda v: self._on_ui_setting("local_read_private", v), link_alias="local_read_private"),
             Switch(key="local_read_groups", text=L.g("local_read_groups"),
-                   default=True, link_alias="local_read_groups"),
+                   default=True, on_change=lambda v: self._on_ui_setting("local_read_groups", v), link_alias="local_read_groups"),
             Switch(key="local_read_channels", text=L.g("local_read_channels"),
-                   default=True, link_alias="local_read_channels"),
+                   default=True, on_change=lambda v: self._on_ui_setting("local_read_channels", v), link_alias="local_read_channels"),
             Switch(key="local_read_stories", text=L.g("local_read_stories"),
-                   default=True, subtext=L.g("local_read_stories_sub"), link_alias="local_read_stories"),
+                   default=True, subtext=L.g("local_read_stories_sub"), on_change=lambda v: self._on_ui_setting("local_read_stories", v), link_alias="local_read_stories"),
             Divider(),
             Header(text=L.g("read_whitelist")),
             Text(text=L.g("read_wl_users"), icon="msg_contacts", subtext=L.g("read_whitelist_sub"), on_click=lambda v: self._show_read_whitelist(), link_alias="read_whitelist"),
@@ -9846,14 +9958,14 @@ class MaxReExteraPlugin(BasePlugin):
             return items
         items += [
             Header(text=L.g("max_vigilance")),
-            Switch(key="keep_app_alive", text=L.g("keep_alive"), default=False, subtext=L.g("keep_alive_sub"), link_alias="spy_keep_alive"),
+            Switch(key="keep_app_alive", text=L.g("keep_alive"), default=False, subtext=L.g("keep_alive_sub"), on_change=lambda v: self._on_ui_setting("keep_app_alive", v), link_alias="spy_keep_alive"),
             Divider(),
             Header(text=L.g("spy_mode")),
-            Switch(key="save_deleted", text=L.g("save_deleted"), default=True, subtext=L.g("save_deleted_sub"), link_alias="spy_save_deleted"),
-            Switch(key="save_edits", text=L.g("save_edits"), default=True, subtext=L.g("save_edits_sub"), link_alias="spy_save_edits"),
-            Switch(key="keep_once", text=L.g("save_once_msgs"), default=False, subtext=L.g("save_once_msgs_sub"), link_alias="spy_keep_once"),
-            Switch(key="save_bot_chats", text=L.g("save_bots"), default=False, link_alias="spy_save_bots"),
-            Switch(key="track_own_deletions", text=L.g("save_own_del"), default=False, link_alias="spy_own_deletions"),
+            Switch(key="save_deleted", text=L.g("save_deleted"), default=True, subtext=L.g("save_deleted_sub"), on_change=lambda v: self._on_ui_setting("save_deleted", v), link_alias="spy_save_deleted"),
+            Switch(key="save_edits", text=L.g("save_edits"), default=True, subtext=L.g("save_edits_sub"), on_change=lambda v: self._on_ui_setting("save_edits", v), link_alias="spy_save_edits"),
+            Switch(key="keep_once", text=L.g("save_once_msgs"), default=False, subtext=L.g("save_once_msgs_sub"), on_change=lambda v: self._on_ui_setting("keep_once", v), link_alias="spy_keep_once"),
+            Switch(key="save_bot_chats", text=L.g("save_bots"), default=False, on_change=lambda v: self._on_ui_setting("save_bot_chats", v), link_alias="spy_save_bots"),
+            Switch(key="track_own_deletions", text=L.g("save_own_del"), default=False, on_change=lambda v: self._on_ui_setting("track_own_deletions", v), link_alias="spy_own_deletions"),
             Text(text=L.g("del_customize"), icon="msg_customize", on_click=lambda v: self._open_del_customize(), link_alias="spy_del_customize"),
             Text(text=L.g("clear_all_deleted"), icon="msg_delete", subtext=L.g("clear_all_deleted_sub"), on_click=lambda v: plugin._on_clear_all_deleted_click(), link_alias="spy_clear_deleted"),
             Text(text=L.g("sync_all_chats"), icon="msg_retry", subtext=L.g("sync_all_chats_sub"), on_click=lambda v: plugin._on_sync_all_chats_click(), link_alias="spy_sync_chats"),
@@ -10269,18 +10381,18 @@ class MaxReExteraPlugin(BasePlugin):
             return items
         return items + [
             Header(text=L.g("hacker")),
-            Switch(key="hide_ads", text=L.g("hide_ads"), default=True, link_alias="hacker_hide_ads"),
-            Switch(key="hide_feed_ads", text=L.g("hide_feed_ads"), default=True, subtext=L.g("hide_feed_ads_sub"), link_alias="hacker_hide_feed_ads"),
-            Switch(key="no_forward_limit", text=L.g("no_fwd_limit"), default=False, subtext=L.g("no_fwd_limit_sub"), link_alias="hacker_no_fwd_limit"),
-            Switch(key="fake_premium", text=L.g("local_premium"), default=False, subtext=L.g("local_premium_sub"), link_alias="hacker_fake_premium"),
-            Switch(key="keep_once", text=L.g("once_media"), default=False, subtext=L.g("once_media_sub"), link_alias="hacker_keep_once"),
+            Switch(key="hide_ads", text=L.g("hide_ads"), default=True, on_change=lambda v: self._on_ui_setting("hide_ads", v), link_alias="hacker_hide_ads"),
+            Switch(key="hide_feed_ads", text=L.g("hide_feed_ads"), default=True, subtext=L.g("hide_feed_ads_sub"), on_change=lambda v: self._on_ui_setting("hide_feed_ads", v), link_alias="hacker_hide_feed_ads"),
+            Switch(key="no_forward_limit", text=L.g("no_fwd_limit"), default=False, subtext=L.g("no_fwd_limit_sub"), on_change=lambda v: self._on_ui_setting("no_forward_limit", v), link_alias="hacker_no_fwd_limit"),
+            Switch(key="fake_premium", text=L.g("local_premium"), default=False, subtext=L.g("local_premium_sub"), on_change=self._on_fake_premium_change, link_alias="hacker_fake_premium"),
+            Switch(key="keep_once", text=L.g("once_media"), default=False, subtext=L.g("once_media_sub"), on_change=lambda v: self._on_ui_setting("keep_once", v), link_alias="hacker_keep_once"),
             Divider(),
             Header(text=L.g("bypass")),
-            Switch(key="allow_screenshots", text=L.g("screenshots"), default=False, subtext=L.g("screenshots_sub"), link_alias="hacker_screenshots"),
-            Switch(key="bypass_noforward", text=L.g("noforwards"), default=False, subtext=L.g("noforward_sub"), link_alias="hacker_noforward"),
-            Switch(key="gif_reuploader", text=L.g("gif_reuploader"), default=True, subtext=L.g("gif_reuploader_sub"), link_alias="hacker_gif_reuploader"),
-            Selector(key="fwd_mode", text=L.g("fwd_mode"), default=0, items=[L.g("fwd_copy"), L.g("fwd_try")], link_alias="hacker_fwd_mode"),
-            Switch(key="bypass_story_save", text=L.g("stories_bypass"), default=False, subtext=L.g("stories_bypass_sub"), link_alias="hacker_story_save"),
+            Switch(key="allow_screenshots", text=L.g("screenshots"), default=False, subtext=L.g("screenshots_sub"), on_change=lambda v: self._on_ui_setting("allow_screenshots", v), link_alias="hacker_screenshots"),
+            Switch(key="bypass_noforward", text=L.g("noforwards"), default=False, subtext=L.g("noforward_sub"), on_change=lambda v: self._on_ui_setting("bypass_noforward", v), link_alias="hacker_noforward"),
+            Switch(key="gif_reuploader", text=L.g("gif_reuploader"), default=True, subtext=L.g("gif_reuploader_sub"), on_change=lambda v: self._on_ui_setting("gif_reuploader", v), link_alias="hacker_gif_reuploader"),
+            Selector(key="fwd_mode", text=L.g("fwd_mode"), default=0, items=[L.g("fwd_copy"), L.g("fwd_try")], on_change=lambda v: self._on_ui_setting("fwd_mode", v), link_alias="hacker_fwd_mode"),
+            Switch(key="bypass_story_save", text=L.g("stories_bypass"), default=False, subtext=L.g("stories_bypass_sub"), on_change=lambda v: self._on_ui_setting("bypass_story_save", v), link_alias="hacker_story_save"),
         ]
 
     def _show_shadowban_manager(self):
