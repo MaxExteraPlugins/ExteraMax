@@ -213,6 +213,41 @@ public class Main {
 
     public static final ConcurrentHashMap<Long, Set<Integer>> deletedStore = new ConcurrentHashMap<>();
 
+    public static final Set<Integer> pendingReadContentMids = Collections.newSetFromMap(new ConcurrentHashMap<Integer, Boolean>());
+
+    public static boolean pyConsumePendingReadContent(int mid) {
+        return pendingReadContentMids.remove(Integer.valueOf(mid));
+    }
+
+    public static void sendReadContentForMessage(long did, int mid) {
+        try {
+            pendingReadContentMids.add(Integer.valueOf(mid));
+            int acc = UserConfig.selectedAccount;
+            MessagesController mc = MessagesController.getInstance(acc);
+            boolean isChannel = false;
+            if (did < 0) {
+                TLRPC.Chat ch = mc.getChat(Long.valueOf(-did));
+                if (ch != null && ChatObject.isChannel(ch)) {
+                    isChannel = true;
+                }
+            }
+            ArrayList<Integer> ids = new ArrayList<>(1);
+            ids.add(Integer.valueOf(mid));
+            if (isChannel) {
+                TLRPC.TL_channels_readMessageContents req = new TLRPC.TL_channels_readMessageContents();
+                req.channel = MessagesController.getInputChannel(mc.getChat(Long.valueOf(-did)));
+                req.id = ids;
+                ConnectionsManager.getInstance(acc).sendRequest(req, null);
+            } else {
+                TLRPC.TL_messages_readMessageContents req = new TLRPC.TL_messages_readMessageContents();
+                req.id = ids;
+                ConnectionsManager.getInstance(acc).sendRequest(req, null);
+            }
+        } catch (Throwable t) {
+            err("sendReadContent", new Exception(t));
+        }
+    }
+
     public static long pk(long j, int i) {
         return (j << 32) ^ (i & 4294967295L);
     }
@@ -664,9 +699,9 @@ public class Main {
         }
     }
 
-    public static final String VERSION = "1.2.51";
+    public static final String VERSION = "1.2.54";
 
-    public static final int VERSION_CODE = 171;
+    public static final int VERSION_CODE = 174;
 
     private static final java.util.concurrent.ExecutorService BG_EXEC = java.util.concurrent.Executors.newCachedThreadPool();
 
@@ -687,6 +722,10 @@ public class Main {
     private static PowerManager.WakeLock keepLock;
 
     private static boolean loaded = false;
+
+    private static volatile long loadElapsedMs = 0L;
+
+    private static volatile boolean presenceLoopStarted = false;
 
     private static final Set<String> myDelMids = ConcurrentHashMap.newKeySet();
 
@@ -791,6 +830,7 @@ public class Main {
         }
 
         loaded = true;
+        loadElapsedMs = SystemClock.elapsedRealtime();
         installCrashTracer();
 
         H = new Handler(Looper.getMainLooper());
@@ -823,7 +863,21 @@ public class Main {
 
             if (cfg.b("hide_ads", true) || cfg.b("hide_feed_ads", true)) {
 
-                cleanupAds();
+                H.postDelayed(new Runnable() {
+
+                    @Override
+
+                    public void run() {
+
+                        if (loaded) {
+
+                            cleanupAds();
+
+                        }
+
+                    }
+
+                }, 2000L);
 
             }
 
@@ -835,9 +889,15 @@ public class Main {
 
             }
 
-            loadPresence();
+            if (cfg.b("presence_track", false) || cfg.b("save_last_online", false)) {
 
-            startPresenceLoop();
+                presenceLoopStarted = true;
+
+                loadPresence();
+
+                startPresenceLoop();
+
+            }
 
             new Thread(new Runnable() {
 
@@ -888,6 +948,8 @@ public class Main {
         stopKeepAlive();
 
         savePresence();
+
+        presenceLoopStarted = false;
 
         loaded = false;
 
@@ -3279,9 +3341,13 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             }
 
-            TLRPC.Message stored = MessagesStorage.getInstance(currentAccount).getMessage(did, mid);
+            if (SystemClock.elapsedRealtime() - loadElapsedMs > 10000L) {
 
-            if (stored != null) return new MessageObject(currentAccount, stored, false, false);
+                TLRPC.Message stored = MessagesStorage.getInstance(currentAccount).getMessage(did, mid);
+
+                if (stored != null) return new MessageObject(currentAccount, stored, false, false);
+
+            }
 
             org.telegram.ui.ActionBar.BaseFragment last = LaunchActivity.getLastFragment();
 
@@ -6925,6 +6991,9 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                 }
                 rawQuery3.close();
                 Main.RegexFiltersStore.load(rxList);
+                if (!Main.deletedStore.isEmpty() && Main.hm != null) {
+                    Main.hm.ensureDynamicHooks();
+                }
 
             } catch (Exception e) {
 
@@ -8390,6 +8459,8 @@ public boolean addRegex(String str) {
 
                 cell.isChat = true; cell.setFullyDraw(true);
 
+                if (Main.hm != null) Main.hm.ensureDeletedCellHooks();
+
                 cell.setMessageObject(mo, null, false, false, false);
 
             } catch (Exception e) {}
@@ -9147,6 +9218,12 @@ public boolean addRegex(String str) {
         private volatile boolean drawOutboundsHooked = false;
         private volatile boolean hideAdsHooked = false;
         private volatile boolean hideFeedAdsHooked = false;
+        private volatile boolean setMsgHooked = false;
+        private volatile boolean measureTimeHooked = false;
+        private volatile boolean nflHooked = false;
+        private volatile boolean nflLimitHooked = false;
+        private volatile boolean schedHooked = false;
+        private volatile boolean sendReqHooked = false;
 
         private static Set<String> mSet(Object... args) {
 
@@ -9346,6 +9423,8 @@ public boolean addRegex(String str) {
 
                             }
 
+                            HookManager.refreshDeletedOpacityOnResume(chatActivity);
+
                         } catch (Throwable th) {
 
                         }
@@ -9363,6 +9442,58 @@ public boolean addRegex(String str) {
         }
 
         
+
+        private static void refreshDeletedOpacityOnResume(final ChatActivity ca) {
+            try {
+                if (ca == null || Main.cfg == null || !Main.cfg.b("del_show_opacity", true) || Main.deletedStore.isEmpty()) {
+                    return;
+                }
+                long did = ca.getDialogId();
+                if (did == 0L || !Main.hasDeletedForDialog(did)) {
+                    return;
+                }
+                final RecyclerListView lv = ca.getChatListView();
+                if (lv == null) {
+                    return;
+                }
+                final Runnable apply = new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            if (Main.cfg == null || !Main.cfg.b("del_show_opacity", true) || Main.deletedStore.isEmpty()) {
+                                return;
+                            }
+                            float delAlpha = delOp();
+                            int count = lv.getChildCount();
+                            for (int i = 0; i < count; i++) {
+                                View child = lv.getChildAt(i);
+                                if (!(child instanceof ChatMessageCell)) {
+                                    continue;
+                                }
+                                ChatMessageCell cell = (ChatMessageCell) child;
+                                MessageObject mo = cell.getMessageObject();
+                                if (mo == null) {
+                                    continue;
+                                }
+                                boolean isDel = isCellDeleted(cell, mo);
+                                float a = isDel ? delAlpha : 1.0f;
+                                try {
+                                    cell.setTransitionAlpha(a);
+                                } catch (Throwable ignored) {}
+                                try {
+                                    cell.setAlpha(a);
+                                } catch (Throwable ignored) {}
+                                if (isDel) {
+                                    cell.invalidate();
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                };
+                apply.run();
+                lv.post(apply);
+            } catch (Throwable ignored) {}
+        }
 
         public static void inject3DotMenu(final ChatActivity chatActivity) {
 
@@ -10040,15 +10171,31 @@ private void go() throws Exception {
 
             initDeletedIcon(ApplicationLoader.applicationContext);
 
-            hkSendReq();
+            if (Main.H != null) {
+
+                Main.H.postDelayed(new Runnable() {
+
+                    @Override
+
+                    public void run() {
+
+                        if (Main.loaded && !sendReqHooked) {
+
+                            sendReqHooked = true;
+
+                            hkSendReq();
+
+                        }
+
+                    }
+
+                }, 8000L);
+
+            }
 
             hkMarkDel();
 
             hkProcDel();
-
-            hkSetMsg();
-
-            hkMeasureTime();
 
             hkDelMsgs();
 
@@ -10065,6 +10212,8 @@ private void go() throws Exception {
             hkOpt();
 
             hkOutgoingParams();
+
+            hkSendCancel();
 
             hkNotif();
 
@@ -10091,6 +10240,16 @@ private void go() throws Exception {
                     updatesHooked = true;
 
                     hkUpdates();
+
+                }
+
+                if (!Main.presenceLoopStarted && (Main.cfg.b("presence_track", false) || Main.cfg.b("save_last_online", false))) {
+
+                    Main.presenceLoopStarted = true;
+
+                    Main.loadPresence();
+
+                    Main.startPresenceLoop();
 
                 }
 
@@ -10198,11 +10357,75 @@ private void go() throws Exception {
 
                 }
 
+                if (!setMsgHooked && (!Main.deletedStore.isEmpty() || Main.cfg.b("presence_track", false) || Main.cfg.b("save_last_online", false))) {
+
+                    setMsgHooked = true;
+
+                    hkSetMsg();
+
+                }
+
+                if (!measureTimeHooked && !Main.deletedStore.isEmpty()) {
+
+                    measureTimeHooked = true;
+
+                    hkMeasureTime();
+
+                }
+
+                if (!nflHooked && Main.cfg.b("no_forward_limit", false)) {
+
+                    nflHooked = true;
+
+                    hkNoForwardLimit();
+
+                }
+
+                if (!schedHooked && Main.cfg.b("use_scheduled", false)) {
+
+                    schedHooked = true;
+
+                    hkSchedNoRedirect();
+
+                }
+
             } catch (Throwable t) {
 
                 Main.err("ensureDyn", new Exception(t));
 
             }
+
+        }
+
+        public synchronized void ensureDeletedCellHooks() {
+
+            try {
+
+                if (!setMsgHooked) {
+
+                    setMsgHooked = true;
+
+                    hkSetMsg();
+
+                }
+
+                if (!measureTimeHooked) {
+
+                    measureTimeHooked = true;
+
+                    hkMeasureTime();
+
+                }
+
+                if (!drawOutboundsHooked && Main.cfg != null && Main.cfg.b("del_show_opacity", true)) {
+
+                    drawOutboundsHooked = true;
+
+                    hkDrawOutbounds();
+
+                }
+
+            } catch (Throwable ignored) {}
 
         }
 
@@ -11969,7 +12192,13 @@ private void go() throws Exception {
 
                                     ChatMessageCell cell = (ChatMessageCell) param.thisObject;
 
-                                    float transitionAlpha = cell.getTransitionAlpha();
+                                    float transitionAlpha = cell.getAlpha();
+
+                                    try {
+
+                                        transitionAlpha = Math.min(cell.getTransitionAlpha(), transitionAlpha);
+
+                                    } catch (Throwable ignored) {}
 
                                     if (transitionAlpha < 1.0f) {
 
@@ -12875,19 +13104,25 @@ private void go() throws Exception {
 
                                 }
 
-                                HookManager.this.hooks.add(XposedBridge.hookMethod(obj2.getClass().getMethod("limitReached", new Class[0]), new XC_MethodHook() {
+                                if (!HookManager.this.nflLimitHooked) {
 
-                                    public void beforeHookedMethod(XC_MethodHook.MethodHookParam methodHookParam2) {
+                                    HookManager.this.nflLimitHooked = true;
 
-                                        if (Main.cfg.b("no_forward_limit", false)) {
+                                    HookManager.this.hooks.add(XposedBridge.hookMethod(obj2.getClass().getMethod("limitReached", new Class[0]), new XC_MethodHook() {
 
-                                            methodHookParam2.setResult(false);
+                                        public void beforeHookedMethod(XC_MethodHook.MethodHookParam methodHookParam2) {
+
+                                            if (Main.cfg.b("no_forward_limit", false)) {
+
+                                                methodHookParam2.setResult(false);
+
+                                            }
 
                                         }
 
-                                    }
+                                    }));
 
-                                }));
+                                }
 
                             } catch (Exception e3) {
 
@@ -13199,6 +13434,52 @@ private void go() throws Exception {
 
                             }
 
+                            boolean isOnce = false;
+
+                            try {
+
+                                isOnce = messageObject.isSecret() || messageObject.isSecretMedia() || messageObject.isVoiceOnce() || messageObject.isRoundOnce();
+
+                            } catch (Throwable ignored) {}
+
+                            if ((Main.cfg.factive("ghost_no_read", 1) || isOnce) && !messageObject.isOut()) {
+
+                                arrayList2.add(0, Main.tr("Отметить прочитанным", "Mark as read"));
+
+                                arrayList3.add(0, Integer.valueOf(7272));
+
+                                try {
+
+                                    arrayList.add(0, Integer.valueOf(R.drawable.msg_markread));
+
+                                } catch (Throwable e2) {
+
+                                    arrayList.add(0, 0);
+
+                                }
+
+                            }
+
+                            if (Main.cfg.b("keep_once", false) && isOnce) {
+
+                                try {
+
+                                    arrayList2.add(Main.tr("Переслать", "Forward"));
+
+                                    arrayList3.add(Integer.valueOf(2));
+
+                                    arrayList.add(Integer.valueOf(R.drawable.msg_forward));
+
+                                    arrayList2.add(Main.tr("Сохранить в галерею", "Save to gallery"));
+
+                                    arrayList3.add(Integer.valueOf(4));
+
+                                    arrayList.add(Integer.valueOf(R.drawable.msg_gallery));
+
+                                } catch (Throwable ignored) {}
+
+                            }
+
                         } catch (Exception e3) {
 
                         }
@@ -13227,7 +13508,7 @@ private void go() throws Exception {
 
                             int opt = ((Integer) methodHookParam.args[0]).intValue();
 
-                            if (opt == 7171) {
+                            if (opt == 7171 || opt == 7272) {
 
                                 MessageObject mo = null;
 
@@ -13241,11 +13522,21 @@ private void go() throws Exception {
 
                                 } catch (Exception ignore) {}
 
-                                if (mo != null && methodHookParam.thisObject instanceof BaseFragment) {
+                                if (mo != null) {
 
-                                    ((BaseFragment) methodHookParam.thisObject).presentFragment(MessageHistoryFragment.newInstance(mo.getDialogId(), mo.getId()));
+                                    if (opt == 7171 && methodHookParam.thisObject instanceof BaseFragment) {
 
-                                    methodHookParam.setResult(null);
+                                        ((BaseFragment) methodHookParam.thisObject).presentFragment(MessageHistoryFragment.newInstance(mo.getDialogId(), mo.getId()));
+
+                                        methodHookParam.setResult(null);
+
+                                    } else if (opt == 7272) {
+
+                                        Main.sendReadContentForMessage(mo.getDialogId(), mo.getId());
+
+                                        methodHookParam.setResult(null);
+
+                                    }
 
                                 }
 
@@ -14009,7 +14300,7 @@ private void go() throws Exception {
 
                                         Object obj = methodHookParam.args[0];
 
-                                        if (obj != null && Main.db != null) {
+                                        if (obj != null && Main.db != null && !Main.deletedStore.isEmpty()) {
 
                                             Object replyToMsg = Main.gf(obj, "replyToMsg");
 
@@ -14155,6 +14446,114 @@ private void go() throws Exception {
 
                                         }
 
+                                        if (obj != null && Main.cfg != null) {
+
+                                            int sm = Main.cfg.mode("silent_send", 0);
+
+                                            if (sm == 1 || (sm == 2 && Main.cfg.isGhost())) {
+
+                                                Main.sf(obj, "notify", Boolean.FALSE);
+
+                                            }
+
+                                            if (Main.cfg.b("fake_premium", false)) {
+
+                                                try {
+
+                                                    Object entsObj = Main.gf(obj, "entities");
+
+                                                    if (entsObj instanceof ArrayList) {
+
+                                                        ArrayList ents = (ArrayList) entsObj;
+
+                                                        boolean hasCe = false;
+
+                                                        for (int ei = 0; ei < ents.size(); ei++) {
+
+                                                            if (ents.get(ei) instanceof TLRPC.TL_messageEntityCustomEmoji) {
+
+                                                                hasCe = true;
+
+                                                                break;
+
+                                                            }
+
+                                                        }
+
+                                                        if (hasCe) {
+
+                                                            HashSet<Long> gids = new HashSet<>();
+
+                                                            try {
+
+                                                                Object peerObj = Main.gf(obj, "peer");
+
+                                                                long peerVal = peerObj instanceof Number ? ((Number) peerObj).longValue() : 0L;
+
+                                                                if (peerVal < 0) {
+
+                                                                    int acc = UserConfig.selectedAccount;
+
+                                                                    TLRPC.ChatFull cf = MessagesController.getInstance(acc).getChatFull(-peerVal);
+
+                                                                    if (cf != null && cf.emojiset != null) {
+
+                                                                        TLRPC.TL_messages_stickerSet ss = org.telegram.messenger.MediaDataController.getInstance(acc).getGroupStickerSetById(cf.emojiset);
+
+                                                                        if (ss != null && ss.documents != null) {
+
+                                                                            for (int di = 0; di < ss.documents.size(); di++) {
+
+                                                                                TLRPC.Document d = ss.documents.get(di);
+
+                                                                                if (d != null) gids.add(Long.valueOf(d.id));
+
+                                                                            }
+
+                                                                        }
+
+                                                                    }
+
+                                                                }
+
+                                                            } catch (Throwable ignored) {}
+
+                                                            for (int ei = 0; ei < ents.size(); ei++) {
+
+                                                                Object eItem = ents.get(ei);
+
+                                                                if (eItem instanceof TLRPC.TL_messageEntityCustomEmoji) {
+
+                                                                    TLRPC.TL_messageEntityCustomEmoji ce = (TLRPC.TL_messageEntityCustomEmoji) eItem;
+
+                                                                    if (!gids.contains(Long.valueOf(ce.document_id))) {
+
+                                                                        TLRPC.TL_messageEntityTextUrl ue = new TLRPC.TL_messageEntityTextUrl();
+
+                                                                        ue.offset = ce.offset;
+
+                                                                        ue.length = ce.length;
+
+                                                                        ue.url = "tg://emoji?id=" + ce.document_id;
+
+                                                                        ents.set(ei, ue);
+
+                                                                    }
+
+                                                                }
+
+                                                            }
+
+                                                        }
+
+                                                    }
+
+                                                } catch (Throwable ignored) {}
+
+                                            }
+
+                                        }
+
                                     } catch (Exception e4) {
 
                                         Main.err("hkOutP", e4);
@@ -14176,6 +14575,124 @@ private void go() throws Exception {
             } catch (Exception e) {
 
                 Main.err("hkOut", e);
+
+            }
+
+        }
+
+        private void hkSendCancel() {
+
+            try {
+
+                for (Method method : SendMessagesHelper.class.getDeclaredMethods()) {
+
+                    if ("cancelSendingMessage".equals(method.getName())) {
+
+                        Class<?>[] pt = method.getParameterTypes();
+
+                        if (pt.length == 1 && pt[0] == MessageObject.class) {
+
+                            method.setAccessible(true);
+
+                            this.hooks.add(XposedBridge.hookMethod(method, new XC_MethodHook() {
+
+                                @Override
+
+                                public void beforeHookedMethod(XC_MethodHook.MethodHookParam methodHookParam) {
+
+                                    try {
+
+                                        if (Main.deletedStore.isEmpty() || methodHookParam.args == null || methodHookParam.args.length == 0) {
+
+                                            return;
+
+                                        }
+
+                                        Object arg0 = methodHookParam.args[0];
+
+                                        if (!(arg0 instanceof MessageObject)) {
+
+                                            return;
+
+                                        }
+
+                                        MessageObject mo = (MessageObject) arg0;
+
+                                        long did = mo.getDialogId();
+
+                                        int mid = mo.getId();
+
+                                        if (Main.isDeletedMsg(did, mid)) {
+
+                                            Main.removeDeleted(did, Collections.singletonList(Integer.valueOf(mid)));
+
+                                        }
+
+                                    } catch (Throwable ignored) {}
+
+                                }
+
+                            }));
+
+                        }
+
+                    }
+
+                }
+
+            } catch (Throwable e) {
+
+                Main.err("hkSendCancel", new Exception(e));
+
+            }
+
+        }
+
+        private void hkSchedNoRedirect() {
+
+            try {
+
+                for (Method method : ChatActivity.class.getDeclaredMethods()) {
+
+                    if ("openScheduledMessages".equals(method.getName()) && method.getParameterTypes().length == 2) {
+
+                        method.setAccessible(true);
+
+                        this.hooks.add(XposedBridge.hookMethod(method, new XC_MethodHook() {
+
+                            @Override
+
+                            public void beforeHookedMethod(XC_MethodHook.MethodHookParam methodHookParam) {
+
+                                try {
+
+                                    if (methodHookParam.args == null || methodHookParam.args.length != 2) {
+
+                                        return;
+
+                                    }
+
+                                    int cnt = methodHookParam.args[0] instanceof Number ? ((Number) methodHookParam.args[0]).intValue() : 0;
+
+                                    if (cnt != 0 && Main.cfg != null && Main.cfg.isGhost() && Main.cfg.b("use_scheduled", false)) {
+
+                                        methodHookParam.setResult(null);
+
+                                    }
+
+                                } catch (Throwable ignored) {}
+
+                            }
+
+                        }));
+
+                    }
+
+                }
+
+            } catch (Throwable e) {
+
+                Main.err("hkSched", new Exception(e));
 
             }
 
@@ -15670,6 +16187,12 @@ private void go() throws Exception {
             drawOutboundsHooked = false;
             hideAdsHooked = false;
             hideFeedAdsHooked = false;
+            setMsgHooked = false;
+            measureTimeHooked = false;
+            nflHooked = false;
+            nflLimitHooked = false;
+            schedHooked = false;
+            sendReqHooked = false;
 
             if (this.sendReqHook != null) {
 
@@ -15794,6 +16317,12 @@ private void go() throws Exception {
         if (cfg != null) {
 
             cfg.set(str, i);
+
+        }
+
+        if (hm != null) {
+
+            hm.ensureDynamicHooks();
 
         }
 

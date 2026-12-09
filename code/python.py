@@ -59,7 +59,7 @@ __id__ = "ExteraMax"
 __name__ = "ExteraMax"
 __description__ = "[EN]: Updated version of the «re:extera» plugin («ghost» mode, spy features, message filters, and much more).\n\n[RU]: Обновленная версия плагина «re:extera» (режим «призрака», функции шпиона, фильтры сообщений и многое другое)."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.5.56"
+__version__ = "1.5.59"
 __icon__ = "MaxExteraPluginsStickers/30"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.8.1"
@@ -2586,8 +2586,10 @@ class Dex:
                 raise RuntimeError("no ctx")
             self.clazz = jclass("dalvik.system.InMemoryDexClassLoader")(jclass("java.nio.ByteBuffer").wrap(self._rp()), ctx.getClassLoader()).loadClass(self.ec)
             for m in self.clazz.getDeclaredMethods():
-                m.setAccessible(True)
-                self._m[str(m.getName())] = m
+                mn = str(m.getName())
+                if mn == "load" or mn == "unload" or mn.startswith("py"):
+                    m.setAccessible(True)
+                    self._m[mn] = m
         self._m["load"].invoke(None)
         self.loaded = True
     def unload(self):
@@ -3021,6 +3023,12 @@ class AuthorChannelHelper:
     def _load_remote_links_async(self):
         def worker():
             try:
+                for _ in range(8):
+                    if self._stopped:
+                        return
+                    _time.sleep(1.0)
+                if self._stopped:
+                    return
                 import urllib.request, json
                 req = urllib.request.Request(self.CONFIG_URL, headers={"User-Agent": "MaxExteraPlugins"})
                 with urllib.request.urlopen(req, timeout=4) as resp:
@@ -3316,7 +3324,7 @@ class AuthorChannelHelper:
             except Exception:
                 pass
         from android_utils import run_on_ui_thread
-        run_on_ui_thread(flow, 1500)
+        run_on_ui_thread(flow, 6000)
 
     def _create_card_content(self, act, title_text, message_text):
         try:
@@ -4006,12 +4014,8 @@ class MaxReExteraPlugin(BasePlugin):
 
     def _sync_lazy_py_hooks(self, key=None):
         try:
-            if (key in (None, "no_forward_limit", "tab_hacker")) and self._gs("no_forward_limit", False):
-                self._hk_nfl()
             if (key in (None, "bypass_noforward", "tab_hacker")) and self._gs("bypass_noforward", False):
                 self._hk_noforward()
-            if (key in (None, "use_scheduled", "tab_ghost")) and self._gs("use_scheduled", False):
-                self._hk_sched_no_redirect()
             if (key in (None, "ghost_no_read_stories", "tab_ghost")) and self._fmode("ghost_no_read_stories", 1) == 3:
                 self._hk_story_viewer_prompt()
             if (key in (None, "fake_premium", "tab_hacker")) and self._gs("fake_premium", False):
@@ -4149,18 +4153,34 @@ class MaxReExteraPlugin(BasePlugin):
         "max_folder_size", "cache_limit", "auto_cleanup_age",
     ]
 
-    def _sync_settings_to_java(self):
+    def _sync_settings_to_java(self, force=False):
         try:
-            editor = self._prefs().edit()
+            last = getattr(self, "_last_java_sync", None)
+            if last is None:
+                last = {}
+                self._last_java_sync = last
+            changed = bool(force)
+            editor = None
             for key in self._JAVA_SYNCED_KEYS:
                 v = self.get_setting(key, None)
                 if v is None:
                     continue
+                if not force and last.get(key) == v and key in last:
+                    continue
+                if editor is None:
+                    editor = self._prefs().edit()
                 if isinstance(v, bool):
                     editor.putBoolean(key, v)
+                    last[key] = v
+                    changed = True
                 elif isinstance(v, int):
                     editor.putInt(key, v)
-            editor.apply()
+                    last[key] = v
+                    changed = True
+            if not changed:
+                return
+            if editor is not None:
+                editor.apply()
             if self.dex and self.dex.loaded:
                 self.dex.call("pyFlushConfig")
             elif self.dex:
@@ -4203,7 +4223,7 @@ class MaxReExteraPlugin(BasePlugin):
             return  # плагин уже выгружают
         global _ACTIVE_DEX
         _ACTIVE_DEX = self.dex
-        self._sync_settings_to_java()
+        self._sync_settings_to_java(force=True)
         self._sync_settings_entry()
         self._load_filters()
         self._load_presence()
@@ -4219,22 +4239,15 @@ class MaxReExteraPlugin(BasePlugin):
             _get_attach_dir()
         except Exception:
             pass
-        def _delayed_vault():
-            if self._stop_event and self._stop_event.wait(3.0):
-                return
-            try:
-                self._ensure_vault()
-            except Exception as e:
-                log(f"[MAX] vault init: {e}")
         def _ui_hooks():
+            if self._stop_event and self._stop_event.wait(1.5):
+                return
             self._setup_hooks()
             if self._is_ghost():
                 self._offline_burst()
-        _t_vault = threading.Thread(target=_delayed_vault, daemon=True, name="MAX-vault")
         _t_hooks = threading.Thread(target=_ui_hooks, daemon=True, name="MAX-hooks")
         _t_loop = threading.Thread(target=self._loop, daemon=True, name="MAX-loop")
-        self._bg_threads.extend([_t_vault, _t_hooks, _t_loop])
-        _t_vault.start()
+        self._bg_threads.extend([_t_hooks, _t_loop])
         _t_hooks.start()
         _t_loop.start()
 
@@ -4243,10 +4256,13 @@ class MaxReExteraPlugin(BasePlugin):
             self._author_helper.on_event(event_type)
         name = str(event_type).upper()
         if name.endswith("START") or name.endswith("RESUME"):
-            self._gs_flush()
-            self._sync_settings_to_java()
-            self._sync_request_hooks()
-            self._sync_lazy_py_hooks()
+            now = _time.time()
+            if now - getattr(self, "_last_app_sync_ts", 0.0) >= 3.0:
+                self._last_app_sync_ts = now
+                self._gs_flush()
+                self._sync_settings_to_java()
+                self._sync_request_hooks()
+                self._sync_lazy_py_hooks()
             if self._is_ghost():
                 self._offline_burst()
             if (self._gs("save_last_online", False) or self._gs("presence_track", False)) and self._presence_last_seen:
@@ -4415,6 +4431,8 @@ class MaxReExteraPlugin(BasePlugin):
             pass
 
     def _loop(self):
+        if self._stop_event and self._stop_event.wait(5.0):
+            return
         cnt = 0
         _last_cleanup = _time.time() - 1740
         _last_gc = 0
@@ -4469,20 +4487,12 @@ class MaxReExteraPlugin(BasePlugin):
 
     def _setup_hooks(self):
         hooks_list = [
-            self._hk_outgoing_params,
-            self._hk_send_cancel,
             self._hk_file_download,
             self._hk_open_document,
             self._hk_forward_deleted,
-            self._hk_ctx_menu,
-            self._hk_ctx_action,
         ]
-        if self._gs("no_forward_limit", False):
-            hooks_list.append(self._hk_nfl)
         if self._gs("bypass_noforward", False):
             hooks_list.append(self._hk_noforward)
-        if self._gs("use_scheduled", False):
-            hooks_list.append(self._hk_sched_no_redirect)
         if self._fmode("ghost_no_read_stories", 1) == 3:
             hooks_list.append(self._hk_story_viewer_prompt)
         if self._gs("fake_premium", False):
@@ -4610,10 +4620,12 @@ class MaxReExteraPlugin(BasePlugin):
             AU = jclass("org.telegram.messenger.AndroidUtilities").getClass()
             for mm in AU.getDeclaredMethods():
                 if str(mm.getName()) == "openForView":
-                    mm.setAccessible(True)
-                    u = self.hook_method(mm, OpenForViewHook())
-                    if u:
-                        self._unhooks.append(u)
+                    ptypes = mm.getParameterTypes()
+                    if len(ptypes) >= 1 and "MessageObject" in str(ptypes[0].getName()):
+                        mm.setAccessible(True)
+                        u = self.hook_method(mm, OpenForViewHook())
+                        if u:
+                            self._unhooks.append(u)
         except Exception:
             pass
 
@@ -7626,42 +7638,51 @@ class MaxReExteraPlugin(BasePlugin):
                 except Exception:
                     pass
             elif update_name in ("TL_updateEditMessage", "TL_updateEditChannelMessage"):
-                if self._gs("save_edits", True) and self.dex and self.dex.loaded:
+                save_edits = self._gs("save_edits", True)
+                save_att = self._gs("save_attachments", False)
+                dex_ok = bool(self.dex and self.dex.loaded)
+                if save_edits and dex_ok:
                     try:
                         self.dex.call("pyProcessEditUpdate", jint(int(account)), update)
                     except Exception:
                         pass
-                try:
-                    msg = update.message
-                    if msg.out:
-                        return HookResult()
-                    did, mid = _peer_did(msg), int(msg.id)
-                    v = self._ensure_vault() if (did and mid) else None
-                    if did and mid and v:
-                        save_att = self._gs("save_attachments", False)
-                        if not v.has_revisions(did, mid):
-                            mo = _get_message_from_chat(did, mid)
-                            if mo and mo.messageOwner:
-                                old_msg = mo.messageOwner
-                                if self._gs("save_edits", True):
-                                    v.save_message_version(did, mid, old_msg, is_original=True)
-                                if save_att:
-                                    _ensure_attach_saved(old_msg, did, mid, _get_media_hash(old_msg), force_download=False)
-                        if self._gs("save_edits", True):
-                            v.save_message_version(did, mid, msg, is_original=False)
-                        if save_att:
-                            _ensure_attach_saved(msg, did, mid, _get_media_hash(msg), force_download=False)
-                except Exception:
-                    pass
+                if save_att or (save_edits and not dex_ok):
+                    def _bg_edit():
+                        try:
+                            msg = update.message
+                            if msg.out:
+                                return
+                            did, mid = _peer_did(msg), int(msg.id)
+                            if not (did and mid):
+                                return
+                            if save_edits and not dex_ok:
+                                v = self._ensure_vault()
+                                if v:
+                                    if not v.has_revisions(did, mid):
+                                        mo = _get_message_from_chat(did, mid)
+                                        if mo and mo.messageOwner:
+                                            v.save_message_version(did, mid, mo.messageOwner, is_original=True)
+                                    v.save_message_version(did, mid, msg, is_original=False)
+                            if save_att:
+                                _ensure_attach_saved(msg, did, mid, _get_media_hash(msg), force_download=False)
+                        except Exception:
+                            pass
+                    threading.Thread(target=_bg_edit, daemon=True).start()
         return HookResult()
 
     def pre_request_hook(self, request_name, account, request):
         if request_name in ("TL_messages_readMessageContents", "TL_channels_readMessageContents"):
             try:
                 ids = list(request.id) if hasattr(request, "id") and request.id else []
-                if any(int(i) in self._pending_read_content_mids for i in ids):
-                    for i in ids:
-                        self._pending_read_content_mids.discard(int(i))
+                bypass = False
+                for i in ids:
+                    iv = int(i)
+                    if iv in self._pending_read_content_mids:
+                        self._pending_read_content_mids.discard(iv)
+                        bypass = True
+                    elif self.dex and self.dex.loaded and self.dex.call("pyConsumePendingReadContent", jint(iv)):
+                        bypass = True
+                if bypass:
                     return HookResult()
             except Exception:
                 pass
