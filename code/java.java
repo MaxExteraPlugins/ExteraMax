@@ -699,9 +699,9 @@ public class Main {
         }
     }
 
-    public static final String VERSION = "1.2.54";
+    public static final String VERSION = "1.2.55";
 
-    public static final int VERSION_CODE = 174;
+    public static final int VERSION_CODE = 175;
 
     private static final java.util.concurrent.ExecutorService BG_EXEC = java.util.concurrent.Executors.newCachedThreadPool();
 
@@ -13227,6 +13227,9 @@ private void go() throws Exception {
         private class NflSelector extends XC_MethodHook {
 
             private final Map<Integer, MessageObject> msgs;
+            private boolean grp = false;
+            private boolean grpLast = false;
+            private boolean grpEnd = false;
 
             private NflSelector() {
 
@@ -13237,30 +13240,61 @@ private void go() throws Exception {
             void clear() {
 
                 this.msgs.clear();
+                this.grp = false;
+                this.grpLast = false;
+                this.grpEnd = false;
 
             }
 
             public void beforeHookedMethod(XC_MethodHook.MethodHookParam methodHookParam) {
 
-                char c = 0;
+                if (!Main.cfg.b("no_forward_limit", false)) {
 
-                if (Main.cfg.b("no_forward_limit", false)) {
+                    return;
+
+                }
+
+                try {
+
+                    MessageObject smo = methodHookParam.args != null && methodHookParam.args.length > 0 && (methodHookParam.args[0] instanceof MessageObject) ? (MessageObject) methodHookParam.args[0] : null;
+
+                    if (smo == null) {
+
+                        return;
+
+                    }
+
+                    boolean outside = methodHookParam.args.length > 1 && Boolean.TRUE.equals(methodHookParam.args[1]);
+
+                    boolean last = methodHookParam.args.length > 2 && Boolean.TRUE.equals(methodHookParam.args[2]);
+
+                    if (this.grp) {
+
+                        this.grpLast = last;
+
+                        return;
+
+                    }
+
+                    if (outside && last && smo.getGroupId() != 0) {
+
+                        this.grp = true;
+
+                    }
+
+                    int c = 0;
 
                     try {
 
-                        Field declaredField = ChatActivity.class.getDeclaredField("dialog_id");
+                        Object didObj = Main.gf(methodHookParam.thisObject, "dialog_id");
 
-                        declaredField.setAccessible(true);
-
-                        if (((MessageObject) methodHookParam.args[0]).getDialogId() != declaredField.getLong(methodHookParam.thisObject)) {
+                        if (didObj instanceof Number && smo.getDialogId() != ((Number) didObj).longValue()) {
 
                             c = 1;
 
                         }
 
-                    } catch (Exception e) {
-
-                    }
+                    } catch (Throwable ignored) {}
 
                     Object gf = Main.gf(methodHookParam.thisObject, "selectedMessagesIds");
 
@@ -13268,61 +13302,141 @@ private void go() throws Exception {
 
                         Object[] objArr = (Object[]) gf;
 
-                        objArr[c] = new SparseArray();
+                        if (c < objArr.length && objArr[c] instanceof SparseArray) {
 
-                        Main.sf(methodHookParam.thisObject, "selectedMessagesIds", objArr);
+                            ((SparseArray) objArr[c]).clear();
+
+                        }
 
                     }
 
-                }
+                } catch (Throwable ignored) {}
 
             }
 
             public void afterHookedMethod(XC_MethodHook.MethodHookParam methodHookParam) {
 
-                char c;
+                if (!Main.cfg.b("no_forward_limit", false)) {
 
-                SparseArray sparseArray;
+                    return;
 
-                int i = 0;
+                }
 
-                if (Main.cfg.b("no_forward_limit", false)) {
+                try {
 
-                    try {
+                    if (this.grpEnd) {
 
-                        Field declaredField = ChatActivity.class.getDeclaredField("dialog_id");
+                        this.grpEnd = false;
 
-                        declaredField.setAccessible(true);
-
-                        c = ((MessageObject) methodHookParam.args[0]).getDialogId() != declaredField.getLong(methodHookParam.thisObject) ? (char) 1 : (char) 0;
-
-                    } catch (Exception e) {
-
-                        c = 0;
+                        return;
 
                     }
 
+                    if (this.grp) {
+
+                        if (!this.grpLast) {
+
+                            return;
+
+                        }
+
+                        this.grp = false;
+
+                        this.grpLast = false;
+
+                        this.grpEnd = true;
+
+                    }
+
+                    MessageObject smo = methodHookParam.args != null && methodHookParam.args.length > 0 && (methodHookParam.args[0] instanceof MessageObject) ? (MessageObject) methodHookParam.args[0] : null;
+
+                    if (smo == null) {
+
+                        return;
+
+                    }
+
+                    int c = 0;
+
+                    try {
+
+                        Object didObj = Main.gf(methodHookParam.thisObject, "dialog_id");
+
+                        if (didObj instanceof Number && smo.getDialogId() != ((Number) didObj).longValue()) {
+
+                            c = 1;
+
+                        }
+
+                    } catch (Throwable ignored) {}
+
                     Object gf = Main.gf(methodHookParam.thisObject, "selectedMessagesIds");
 
-                    if ((gf instanceof Object[]) && (sparseArray = (SparseArray) ((Object[]) gf)[c]) != null) {
+                    SparseArray sparseArray;
+
+                    if ((gf instanceof Object[]) && c < ((Object[]) gf).length && (((Object[]) gf)[c] instanceof SparseArray)) {
+
+                        sparseArray = (SparseArray) ((Object[]) gf)[c];
+
+                        Object cmObj = Main.gf(methodHookParam.thisObject, "chatMode");
+
+                        boolean isScheduled = (cmObj instanceof Number) && ((Number) cmObj).intValue() == 1;
+
+                        Object ccObj = Main.gf(methodHookParam.thisObject, "currentChat");
+
+                        TLRPC.Chat currentChat = ccObj instanceof TLRPC.Chat ? (TLRPC.Chat) ccObj : null;
 
                         for (int size = sparseArray.size() - 1; size >= 0; size--) {
 
                             int keyAt = sparseArray.keyAt(size);
 
-                            boolean containsKey = this.msgs.containsKey(Integer.valueOf(keyAt));
+                            MessageObject val = (MessageObject) sparseArray.valueAt(size);
 
-                            Map<Integer, MessageObject> map = this.msgs;
+                            Integer keyObj = Integer.valueOf(keyAt);
 
-                            Integer valueOf = Integer.valueOf(keyAt);
+                            if (this.msgs.containsKey(keyObj)) {
 
-                            if (containsKey) {
+                                if (val != null) {
 
-                                map.remove(valueOf);
+                                    try {
+
+                                        if (!val.canForwardMessage()) {
+
+                                            Object cntObj = Main.gf(methodHookParam.thisObject, "cantForwardMessagesCount");
+
+                                            if (cntObj instanceof Number) {
+
+                                                Main.sf(methodHookParam.thisObject, "cantForwardMessagesCount", Integer.valueOf(Math.max(0, ((Number) cntObj).intValue() - 2)));
+
+                                            }
+
+                                        }
+
+                                    } catch (Throwable ignored) {}
+
+                                    try {
+
+                                        if (!val.canDeleteMessage(isScheduled, currentChat)) {
+
+                                            Object cntObj = Main.gf(methodHookParam.thisObject, "cantDeleteMessagesCount");
+
+                                            if (cntObj instanceof Number) {
+
+                                                Main.sf(methodHookParam.thisObject, "cantDeleteMessagesCount", Integer.valueOf(Math.max(0, ((Number) cntObj).intValue() - 2)));
+
+                                            }
+
+                                        }
+
+                                    } catch (Throwable ignored) {}
+
+                                }
+
+                                this.msgs.remove(keyObj);
 
                             } else {
 
-                                map.put(valueOf, (MessageObject) sparseArray.valueAt(size));
+                                this.msgs.put(keyObj, val);
 
                             }
 
@@ -13355,6 +13469,8 @@ private void go() throws Exception {
                             }
 
                         }
+
+                        int i = 0;
 
                         try {
 
@@ -13390,7 +13506,7 @@ private void go() throws Exception {
 
                     }
 
-                }
+                } catch (Throwable ignored) {}
 
             }
 
