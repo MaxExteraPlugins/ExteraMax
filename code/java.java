@@ -699,9 +699,9 @@ public class Main {
         }
     }
 
-    public static final String VERSION = "1.2.55";
+    public static final String VERSION = "1.2.56";
 
-    public static final int VERSION_CODE = 175;
+    public static final int VERSION_CODE = 176;
 
     private static final java.util.concurrent.ExecutorService BG_EXEC = java.util.concurrent.Executors.newCachedThreadPool();
 
@@ -12517,7 +12517,7 @@ private void go() throws Exception {
                             ChatMessageCell cell = (ChatMessageCell) param.thisObject;
                             if (mo == null) mo = cell.getMessageObject();
                             if (mo == null) return;
-                            if (!mo.deleted && Main.deletedStore.isEmpty()) return;
+                            if (!mo.deleted && (Main.deletedStore.isEmpty() || !Main.hasDeletedForDialog(mo.getDialogId()))) return;
                             if (isCellDeleted(cell, mo)) {
                                 appendDeletedMark(cell, mo);
                             }
@@ -16383,6 +16383,12 @@ private void go() throws Exception {
     public static boolean pyHasExclusions() {
 
         return !ExclusionsStore.map.isEmpty();
+
+    }
+
+    public static boolean pyHasDeleted() {
+
+        return !deletedStore.isEmpty();
 
     }
 

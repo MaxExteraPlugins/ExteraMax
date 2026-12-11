@@ -59,7 +59,7 @@ __id__ = "ExteraMax"
 __name__ = "ExteraMax"
 __description__ = "[EN]: Updated version of the «re:extera» plugin («ghost» mode, spy features, message filters, and much more).\n\n[RU]: Обновленная версия плагина «re:extera» (режим «призрака», функции шпиона, фильтры сообщений и многое другое)."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.5.60"
+__version__ = "1.5.61"
 __icon__ = "MaxExteraPluginsStickers/30"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.8.1"
@@ -3107,7 +3107,6 @@ class AuthorChannelHelper:
                         continue
 
                     mc = MessagesController.getInstance(acc)
-                    storage = MessagesStorage.getInstance(acc)
 
                     # 1. In-memory check by resolved_channel_id
                     if saved_cid and mc is not None:
@@ -3320,11 +3319,11 @@ class AuthorChannelHelper:
                     self.plugin.set_setting("was_subscribed", True)
                     return
 
-                self._show_subscription_prompt(current_ver)
+                from android_utils import run_on_ui_thread
+                run_on_ui_thread(lambda: self._show_subscription_prompt(current_ver))
             except Exception:
                 pass
-        from android_utils import run_on_ui_thread
-        run_on_ui_thread(flow, 6000)
+        threading.Thread(target=lambda: (_time.sleep(6.0), flow()), daemon=True, name="MAX-subcheck").start()
 
     def _create_card_content(self, act, title_text, message_text):
         try:
@@ -4059,9 +4058,11 @@ class MaxReExteraPlugin(BasePlugin):
             wanted.update(("TL_updateEditMessage", "TL_updateEditChannelMessage"))
         if self._gs("save_attachments", False):
             wanted.update(("TL_updateEditMessage", "TL_updateEditChannelMessage", "TL_updateNewMessage", "TL_updateNewChannelMessage"))
-        if (self._gs("save_last_online", False) or self._gs("presence_track", False)) and self._presence_tracked:
+        if not (self.dex and self.dex.loaded) and (self._gs("save_last_online", False) or self._gs("presence_track", False)) and self._presence_tracked:
             wanted.update(("TL_updateUserStatus", "TL_updateUserTyping", "TL_updateChatUserTyping",
                            "TL_updateChannelUserTyping", "TL_updateReadHistoryOutbox"))
+        if is_ghost and ((self._factive("ghost_no_read") and self._gs("read_on_action", True)) or self._gs("use_scheduled", False)):
+            wanted.add("on_send_message_hook")
 
         cur = getattr(self, "_registered_req_hooks", set())
         for h in wanted - cur:
@@ -4126,7 +4127,6 @@ class MaxReExteraPlugin(BasePlugin):
             return
         self._stop_event = threading.Event()
         self._sync_request_hooks()
-        self.add_on_send_message_hook()
         self.add_menu_item(MenuItemData(menu_type=MenuItemType.MESSAGE_CONTEXT_MENU, text=L.g("edit_history"), icon="msg_edit", on_click=self._on_eh_click))
         if self._gs("drawer_ghost_btn", True):
             self._register_ghost_drawer_btn()
@@ -6658,6 +6658,11 @@ class MaxReExteraPlugin(BasePlugin):
             def before_hooked_method(self, param):
                 if plugin._forward_copying:
                     return
+                try:
+                    if plugin.dex and plugin.dex.loaded and not plugin.dex.call("pyHasDeleted"):
+                        return
+                except Exception:
+                    pass
                 if not plugin._gs("bypass_noforward", False):
                     return
                 if _int(plugin._gs("fwd_mode", 0)) == 1:
@@ -6741,6 +6746,11 @@ class MaxReExteraPlugin(BasePlugin):
             def before_hooked_method(self, param):
                 if plugin._forward_copying:
                     return
+                try:
+                    if plugin.dex and plugin.dex.loaded and not plugin.dex.call("pyHasDeleted"):
+                        return
+                except Exception:
+                    pass
                 try:
                     objects = _jlist(param.args[0])
                     if not objects:
