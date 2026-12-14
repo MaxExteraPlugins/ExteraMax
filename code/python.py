@@ -59,7 +59,7 @@ __id__ = "ExteraMax"
 __name__ = "ExteraMax"
 __description__ = "[EN]: Updated version of the «re:extera» plugin («ghost» mode, spy features, message filters, and much more).\n\n[RU]: Обновленная версия плагина «re:extera» (режим «призрака», функции шпиона, фильтры сообщений и многое другое)."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.5.61"
+__version__ = "1.5.62"
 __icon__ = "MaxExteraPluginsStickers/30"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.8.1"
@@ -1574,6 +1574,79 @@ def _get_file_from_msg(msg):
     return None
 
 
+class _SafDocFallback:
+    def __init__(self, uri):
+        self._uri = uri
+
+    def exists(self):
+        return self._uri is not None
+
+    def getUri(self):
+        return self._uri
+
+
+class _SafTreeFallback:
+    def __init__(self, ctx, tree_uri):
+        self._ctx = ctx
+        self._tree_uri = tree_uri
+        from android.provider import DocumentsContract
+        self._dc = DocumentsContract
+        self._tree_doc_id = DocumentsContract.getTreeDocumentId(tree_uri)
+        self._parent_uri = DocumentsContract.buildDocumentUriUsingTree(tree_uri, self._tree_doc_id)
+
+    def exists(self):
+        return self._parent_uri is not None and bool(self._tree_doc_id)
+
+    def canWrite(self):
+        try:
+            perms = self._ctx.getContentResolver().getPersistedUriPermissions()
+            t_str = str(self._tree_uri.toString())
+            if perms is not None:
+                for i in range(perms.size()):
+                    p = perms.get(i)
+                    if p is not None and str(p.getUri().toString()) == t_str and p.isWritePermission():
+                        return True
+        except Exception:
+            pass
+        return self.exists()
+
+    def findFile(self, name):
+        cursor = None
+        try:
+            resolver = self._ctx.getContentResolver()
+            children_uri = self._dc.buildChildDocumentsUriUsingTree(self._tree_uri, self._tree_doc_id)
+            proj = jarray(JString)([
+                self._dc.Document.COLUMN_DOCUMENT_ID,
+                self._dc.Document.COLUMN_DISPLAY_NAME,
+            ])
+            cursor = resolver.query(children_uri, proj, None, None, None)
+            if cursor is not None:
+                while cursor.moveToNext():
+                    if str(cursor.getString(1) or "") == name:
+                        doc_id = cursor.getString(0)
+                        if doc_id:
+                            return _SafDocFallback(self._dc.buildDocumentUriUsingTree(self._tree_uri, doc_id))
+        except Exception:
+            pass
+        finally:
+            if cursor is not None:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
+        return None
+
+    def createFile(self, mime, name):
+        try:
+            resolver = self._ctx.getContentResolver()
+            doc_uri = self._dc.createDocument(resolver, self._parent_uri, mime, name)
+            if doc_uri is not None:
+                return _SafDocFallback(doc_uri)
+        except Exception:
+            pass
+        return None
+
+
 def _get_custom_attach_doc_tree():
     # Bug fix (part of #14): when the folder picked via SAF (Storage Access
     # Framework) can't be resolved to a real filesystem path (e.g. SD card, cloud
@@ -1581,19 +1654,29 @@ def _get_custom_attach_doc_tree():
     # nothing ever wrote to - _get_attach_dir() would silently fall back to the
     # app's default private folder while settings kept showing the chosen folder
     # as "set", so attachments ended up saved somewhere the user never checked.
-    # This resolves that URI to a real DocumentFile tree so we can actually write
-    # into it via the ContentResolver instead of silently using another folder.
+    # This resolves that URI to a real DocumentFile tree (with DocumentsContract
+    # fallback on 13.2.2+ where androidx.documentfile is absent) so we can write
+    # into it via ContentResolver instead of silently using another folder.
     try:
         prefs = ApplicationLoader.applicationContext.getSharedPreferences(PREFS_NAME, 0)
         uri_str = str(prefs.getString("custom_attach_uri", "") or "")
         if not uri_str:
             return None
         from android.net import Uri
-        from androidx.documentfile.provider import DocumentFile
         uri = Uri.parse(uri_str)
-        tree = DocumentFile.fromTreeUri(ApplicationLoader.applicationContext, uri)
-        if tree and tree.exists() and tree.canWrite():
-            return tree
+        try:
+            from androidx.documentfile.provider import DocumentFile
+            tree = DocumentFile.fromTreeUri(ApplicationLoader.applicationContext, uri)
+            if tree and tree.exists() and tree.canWrite():
+                return tree
+        except Exception:
+            pass
+        try:
+            tree = _SafTreeFallback(ApplicationLoader.applicationContext, uri)
+            if tree.exists() and tree.canWrite():
+                return tree
+        except Exception:
+            pass
     except Exception:
         pass
     return None
@@ -3065,30 +3148,34 @@ class AuthorChannelHelper:
     def _resolve_channel_in_telegram(self, username: str):
         try:
             from org.telegram.messenger import UserConfig, MessagesController
-            from org.telegram.tgnet import TLRPC, ConnectionsManager, RequestDelegate
-            clean_user = username.lstrip("@")
+            from org.telegram.tgnet import TLRPC, ConnectionsManager
+            from client_utils import RequestCallback
+            clean_user = str(username or "").lstrip("@")
+            if not clean_user:
+                return
             acc = int(UserConfig.selectedAccount)
             mc = MessagesController.getInstance(acc)
             if not mc: return
             req = TLRPC.TL_contacts_resolveUsername()
             req.username = clean_user
             helper_ref = self
-            class Delegate(RequestDelegate):
-                def run(self, response, error):
-                    if error is None and response is not None:
-                        chats = getattr(response, "chats", None)
-                        if chats is not None and chats.size() > 0:
-                            for a in range(UserConfig.MAX_ACCOUNT_COUNT):
-                                try:
-                                    if UserConfig.getInstance(a).isClientActivated():
-                                        MessagesController.getInstance(a).putChats(chats, False)
-                                except Exception:
-                                    pass
-                            c = chats.get(0)
-                            cid = getattr(c, "id", 0)
-                            if cid > 0:
-                                helper_ref.plugin.set_setting("resolved_channel_id", int(cid))
-            ConnectionsManager.getInstance(acc).sendRequest(req, Delegate())
+            def _on_resolved(response, error):
+                try:
+                    if helper_ref._stopped or error is not None or response is None:
+                        return
+                    chats = getattr(response, "chats", None)
+                    if chats is not None and chats.size() > 0:
+                        try:
+                            MessagesController.getInstance(acc).putChats(chats, False)
+                        except Exception:
+                            pass
+                        c = chats.get(0)
+                        cid = getattr(c, "id", 0)
+                        if cid > 0:
+                            helper_ref.plugin.set_setting("resolved_channel_id", int(cid))
+                except Exception:
+                    pass
+            ConnectionsManager.getInstance(acc).sendRequest(req, RequestCallback(_on_resolved, acc))
         except Exception:
             pass
 
@@ -3143,7 +3230,7 @@ class AuthorChannelHelper:
                             d_chan = getattr(mc, "dialogsChannelsOnly", None)
                             if d_chan is not None and d_chan.size() > 0:
                                 dialog_lists.append(d_chan)
-                            d_all = getattr(mc, "allDialogs", None)
+                            d_all = mc.getAllDialogs() if hasattr(mc, "getAllDialogs") else getattr(mc, "allDialogs", None)
                             if d_all is not None and d_all.size() > 0:
                                 dialog_lists.append(d_all)
 
@@ -3256,26 +3343,8 @@ class AuthorChannelHelper:
             res.extend(author_items)
             res.append(Divider())
 
-        cleaned_items = []
         if original_items:
-            skipping_info = False
-            for item in original_items:
-                item_cls = type(item).__name__
-                if item_cls == "Header":
-                    txt = str(getattr(item, "text", "") or getattr(item, "title", "") or "").lower()
-                    if "информ" in txt or "inform" in txt:
-                        skipping_info = True
-                        continue
-                    else:
-                        skipping_info = False
-                elif skipping_info and item_cls == "Divider":
-                    skipping_info = False
-                    continue
-
-                if not skipping_info:
-                    cleaned_items.append(item)
-
-        res.extend(cleaned_items)
+            res.extend(original_items)
         return res
 
     def _dismiss_active_dialog(self):
@@ -3289,7 +3358,8 @@ class AuthorChannelHelper:
     def _is_dialog_active(self) -> bool:
         try:
             if self._active_dialog is not None:
-                return bool(self._active_dialog.isShowing())
+                dlg = self._active_dialog.get_dialog() if hasattr(self._active_dialog, "get_dialog") else self._active_dialog
+                return bool(dlg is not None and dlg.isShowing())
         except Exception:
             pass
         return False
@@ -3331,7 +3401,6 @@ class AuthorChannelHelper:
             from android.view import Gravity
             from org.telegram.messenger import AndroidUtilities
             from org.telegram.ui.ActionBar import Theme
-            from client_utils import create_sticker_drawable
 
             dp = AndroidUtilities.dp
 
@@ -3343,7 +3412,10 @@ class AuthorChannelHelper:
             sticker_drawable = None
             if self.icon_sticker:
                 try:
-                    sticker_drawable = create_sticker_drawable(self.icon_sticker, dp(120), dp(120))
+                    import client_utils as _cu
+                    _csd_fn = getattr(_cu, "create_sticker_drawable", None)
+                    if callable(_csd_fn):
+                        sticker_drawable = _csd_fn(self.icon_sticker, dp(120), dp(120))
                 except Exception:
                     pass
 
@@ -3384,7 +3456,7 @@ class AuthorChannelHelper:
     def _show_subscription_prompt(self, current_ver: str):
         def show():
             try:
-                if self._is_dialog_active(): return
+                if self._stopped or self._is_dialog_active(): return
                 from client_utils import get_last_fragment
                 frag = get_last_fragment()
                 if not frag: return
@@ -3503,6 +3575,8 @@ class MaxReExteraPlugin(BasePlugin):
         self._nofwd_hooked = False
         self._sched_hooked = False
         self._story_prompt_hooked = False
+        self._real_premium_accounts = set()
+        self._faked_premium_accounts = set()
 
     _prefs_instance = None
     def _prefs(self):
@@ -3915,6 +3989,14 @@ class MaxReExteraPlugin(BasePlugin):
         BulletinHelper.show_info(L.g("ghost_on") if nv else L.g("ghost_off"))
         self._update_ghost_drawer_btn()
 
+    def _on_drawer_ghost_btn_change(self, v):
+        try:
+            self.set_setting("drawer_ghost_btn", bool(v))
+            self._sc.pop("drawer_ghost_btn", None)
+            self._update_ghost_drawer_btn()
+        except Exception:
+            pass
+
     def _update_ghost_drawer_btn(self):
         try:
             self.remove_menu_item("ghost_drawer")
@@ -4052,7 +4134,7 @@ class MaxReExteraPlugin(BasePlugin):
             wanted.add("TL_messages_sendReaction")
         if self._silent_active():
             wanted.update(SEND_REQS)
-        if is_ghost and self._gs("ghost_immediate_offline", True):
+        if self._factive("ghost_immediate_offline"):
             wanted.update(ONLINE_REQS - {"updateStatus", "TL_account_updateStatus"})
         if self._gs("save_edits", True):
             wanted.update(("TL_updateEditMessage", "TL_updateEditChannelMessage"))
@@ -4126,8 +4208,9 @@ class MaxReExteraPlugin(BasePlugin):
         if self._unhooks:
             return
         self._stop_event = threading.Event()
+        if not self._gs("fake_premium", False):
+            self._snapshot_real_premium_accounts()
         self._sync_request_hooks()
-        self.add_menu_item(MenuItemData(menu_type=MenuItemType.MESSAGE_CONTEXT_MENU, text=L.g("edit_history"), icon="msg_edit", on_click=self._on_eh_click))
         if self._gs("drawer_ghost_btn", True):
             self._register_ghost_drawer_btn()
         _t_init = threading.Thread(target=self._heavy_init, daemon=True, name="MAX-init")
@@ -4221,6 +4304,11 @@ class MaxReExteraPlugin(BasePlugin):
             log(f"[MAX] dex: {e}")
         if self._stop_event is None or self._stop_event.is_set():
             return  # плагин уже выгружают
+        if not (self.dex and self.dex.loaded):
+            try:
+                self.add_menu_item(MenuItemData(menu_type=MenuItemType.MESSAGE_CONTEXT_MENU, text=L.g("edit_history"), icon="msg_edit", on_click=self._on_eh_click))
+            except Exception:
+                pass
         global _ACTIVE_DEX
         _ACTIVE_DEX = self.dex
         self._sync_settings_to_java(force=True)
@@ -4314,15 +4402,43 @@ class MaxReExteraPlugin(BasePlugin):
         self._nofwd_hooked = False
         self._sched_hooked = False
         self._story_prompt_hooked = False
+        self._real_premium_accounts = set()
+        self._faked_premium_accounts = set()
 
-    def _revert_fake_premium(self):
+    def _snapshot_real_premium_accounts(self):
         try:
-            for acc in range(4):
+            real_set = getattr(self, "_real_premium_accounts", None)
+            if real_set is None:
+                real_set = set()
+                self._real_premium_accounts = real_set
+            faked_set = getattr(self, "_faked_premium_accounts", set())
+            max_acc = max(4, int(getattr(UserConfig, "MAX_ACCOUNT_COUNT", 4)))
+            for acc in range(max_acc):
                 try:
                     uc = UserConfig.getInstance(acc)
                     if not (uc and uc.isClientActivated()):
                         continue
                     my = int(uc.getClientUserId())
+                    cu = uc.getCurrentUser()
+                    if cu and int(cu.id) == my and bool(getattr(cu, "premium", False)) and my not in faked_set:
+                        real_set.add(my)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _revert_fake_premium(self):
+        try:
+            real_set = getattr(self, "_real_premium_accounts", set())
+            max_acc = max(4, int(getattr(UserConfig, "MAX_ACCOUNT_COUNT", 4)))
+            for acc in range(max_acc):
+                try:
+                    uc = UserConfig.getInstance(acc)
+                    if not (uc and uc.isClientActivated()):
+                        continue
+                    my = int(uc.getClientUserId())
+                    if my in real_set:
+                        continue
                     cu = uc.getCurrentUser()
                     if cu and int(cu.id) == my and bool(getattr(cu, "premium", False)):
                         cu.premium = False
@@ -6658,11 +6774,6 @@ class MaxReExteraPlugin(BasePlugin):
             def before_hooked_method(self, param):
                 if plugin._forward_copying:
                     return
-                try:
-                    if plugin.dex and plugin.dex.loaded and not plugin.dex.call("pyHasDeleted"):
-                        return
-                except Exception:
-                    pass
                 if not plugin._gs("bypass_noforward", False):
                     return
                 if _int(plugin._gs("fwd_mode", 0)) == 1:
@@ -6865,6 +6976,8 @@ class MaxReExteraPlugin(BasePlugin):
 
     def _on_fake_premium_change(self, v):
         val = bool(v)
+        if val:
+            self._snapshot_real_premium_accounts()
         self.set_setting("fake_premium", val)
         self._sc.clear()
         if val:
@@ -7111,7 +7224,10 @@ class MaxReExteraPlugin(BasePlugin):
             if not plugin._gs("fake_premium", False):
                 return
             try:
-                for acc in range(4):
+                real_set = getattr(plugin, "_real_premium_accounts", set())
+                faked_set = getattr(plugin, "_faked_premium_accounts", set())
+                max_acc = max(4, int(getattr(UserConfig, "MAX_ACCOUNT_COUNT", 4)))
+                for acc in range(max_acc):
                     try:
                         uc = UserConfig.getInstance(acc)
                         if not (uc and uc.isClientActivated()):
@@ -7123,6 +7239,11 @@ class MaxReExteraPlugin(BasePlugin):
                         cached_es = _load_cached_es(acc=acc, uid=my)
                         cached_color, cached_profile = _load_cached_premium(acc=acc, uid=my)
                         user = uc.getCurrentUser()
+                        if user is not None:
+                            if bool(getattr(user, "premium", False)) and my not in faked_set:
+                                real_set.add(my)
+                            elif my not in real_set:
+                                faked_set.add(my)
                         _apply_to_user(user, cached_es, cached_color, cached_profile)
                         mu = None
                         try:
@@ -7807,7 +7928,7 @@ class MaxReExteraPlugin(BasePlugin):
             # post_request_hook -> снова sendOffline каждые ~1с (шторм запросов).
             if (request_name in ONLINE_REQS
                     and request_name not in ("updateStatus", "TL_account_updateStatus")
-                    and self._is_ghost() and self._gs("ghost_immediate_offline", True)):
+                    and self._factive("ghost_immediate_offline")):
                 run_on_queue(lambda: self.sendOffline(), "externalNetworkQueue", 1000)
         except Exception:
             pass
@@ -9353,7 +9474,7 @@ class MaxReExteraPlugin(BasePlugin):
         except Exception as e:
             log(f"[MAX] create_settings: misc tab failed: {e}")
         if not entries:
-            return [Text(text="Error loading settings", icon="msg_error")]
+            return [Text(text="Error loading settings", icon="msg_info")]
         return entries
 
     def _tab_master(self, tab, header, icon):
@@ -9401,7 +9522,7 @@ class MaxReExteraPlugin(BasePlugin):
             Switch(key="ghost_mode", text=L.g("ghost_toggle"), default=False,
                    subtext=L.g("ghost_toggle_sub"), icon="ghost_solar",
                    on_change=self._on_ghost_change, link_alias="ghost_mode"),
-            Switch(key="drawer_ghost_btn", text=L.g("drawer_btn"), default=True, link_alias="ghost_drawer_btn"),
+            Switch(key="drawer_ghost_btn", text=L.g("drawer_btn"), default=True, on_change=self._on_drawer_ghost_btn_change, link_alias="ghost_drawer_btn"),
             Divider(),
             Header(text=L.g("ghost_settings")),
             Selector(key="ghost_no_online", text=L.g("no_online"),
@@ -10001,19 +10122,19 @@ class MaxReExteraPlugin(BasePlugin):
             Text(text=L.g("clear_all_deleted"), icon="msg_delete", subtext=L.g("clear_all_deleted_sub"), on_click=lambda v: plugin._on_clear_all_deleted_click(), link_alias="spy_clear_deleted"),
             Text(text=L.g("sync_all_chats"), icon="msg_retry", subtext=L.g("sync_all_chats_sub"), on_click=lambda v: plugin._on_sync_all_chats_click(), link_alias="spy_sync_chats"),
             Text(text=L.g("export_deleted"), icon="msg_saved", subtext=L.g("export_deleted_sub"), on_click=lambda v: plugin._export_deleted_db(), link_alias="spy_export_deleted"),
-            Text(text=L.g("import_deleted"), icon="msg_import", subtext=L.g("import_deleted_sub"), on_click=lambda v: plugin._import_deleted_picker(), link_alias="spy_import_deleted"),
+            Text(text=L.g("import_deleted"), icon="msg_download", subtext=L.g("import_deleted_sub"), on_click=lambda v: plugin._import_deleted_picker(), link_alias="spy_import_deleted"),
             Divider(),
             Header(text=L.g("storage")),
             Switch(key="save_attachments", text=L.g("save_attachments"), default=False, on_change=self._on_save_attachments_change, link_alias="spy_save_attachments"),
-            Switch(key="save_attach_private", text=L.g("save_attach_private"), default=True, link_alias="spy_attach_private"),
-            Switch(key="save_attach_groups", text=L.g("save_attach_groups"), default=True, link_alias="spy_attach_groups"),
-            Switch(key="save_attach_channels", text=L.g("save_attach_channels"), default=True, link_alias="spy_attach_channels"),
-            Text(text=L.g("attach_folder"), icon="msg_folder", subtext=plugin._get_current_folder_display(), on_click=plugin._pick_attach_folder, link_alias="spy_attach_folder"),
+            Switch(key="save_attach_private", text=L.g("save_attach_private"), default=True, on_change=lambda v: self._on_ui_setting("save_attach_private", v), link_alias="spy_attach_private"),
+            Switch(key="save_attach_groups", text=L.g("save_attach_groups"), default=True, on_change=lambda v: self._on_ui_setting("save_attach_groups", v), link_alias="spy_attach_groups"),
+            Switch(key="save_attach_channels", text=L.g("save_attach_channels"), default=True, on_change=lambda v: self._on_ui_setting("save_attach_channels", v), link_alias="spy_attach_channels"),
+            Text(text=L.g("attach_folder"), icon="msg_folders", subtext=plugin._get_current_folder_display(), on_click=plugin._pick_attach_folder, link_alias="spy_attach_folder"),
             Text(text=L.g("attach_folder_reset"), icon="msg_reset", on_click=plugin._reset_attach_folder, link_alias="spy_attach_folder_reset"),
-            Text(text=L.g("max_folder"), icon="msg_folder", subtext=plugin._cache_limit_label(), on_click=lambda v: plugin._show_cache_limit(), link_alias="spy_max_folder"),
-            Selector(key="auto_cleanup_age", text=L.g("auto_cleanup"), default=0, items=["Off", "3 days", "7 days", "14 days", "30 days", "90 days"], link_alias="spy_auto_cleanup"),
+            Text(text=L.g("max_folder"), icon="msg_folders", subtext=plugin._cache_limit_label(), on_click=lambda v: plugin._show_cache_limit(), link_alias="spy_max_folder"),
+            Selector(key="auto_cleanup_age", text=L.g("auto_cleanup"), default=0, items=["Off", "3 days", "7 days", "14 days", "30 days", "90 days"], on_change=lambda v: self._on_ui_setting("auto_cleanup_age", v), link_alias="spy_auto_cleanup"),
             Text(text=L.g("browse_attachments"), icon="msg_gallery", subtext=L.g("browse_attachments_sub"), on_click=plugin._show_browse_attachments, link_alias="spy_browse_attachments"),
-            Text(text=L.g("import_from_file"), icon="msg_import", subtext=L.g("import_from_file_sub"), on_click=plugin._import_from_file_picker, link_alias="spy_import_file"),
+            Text(text=L.g("import_from_file"), icon="msg_download", subtext=L.g("import_from_file_sub"), on_click=plugin._import_from_file_picker, link_alias="spy_import_file"),
             Text(text=L.g("wipe_storage"), icon="msg_clear", on_click=plugin._wipe_vault, link_alias="spy_wipe_storage"),
             Divider(),
             Header(text=L.g("tracker")),
@@ -10398,7 +10519,7 @@ class MaxReExteraPlugin(BasePlugin):
                 Switch(key=k_inv, text=L.g("inverted"), default=f.get("inverted", False), subtext=L.g("inverted_sub"), link_alias=k_inv),
                 Switch(key=k_cc, text=L.g("channels_only"), default=f.get("channels_only", False), subtext=L.g("channels_only_sub"), link_alias=k_cc),
                 Divider(),
-                Text(text=L.g("save"), icon="msg_check", on_click=save, link_alias=key + "_save"),
+                Text(text=L.g("save"), icon="msg_select", on_click=save, link_alias=key + "_save"),
             ]
             if not is_new:
                 items.append(Text(text=L.g("delete"), icon="msg_delete", on_click=delete, link_alias=key + "_delete"))

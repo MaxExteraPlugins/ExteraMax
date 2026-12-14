@@ -166,10 +166,15 @@ import org.telegram.ui.SettingsActivity;
 
 public class Main {
 
+    private static Thread.UncaughtExceptionHandler origCrashHandler = null;
+    private static Thread.UncaughtExceptionHandler installedCrashHandler = null;
+
     public static void installCrashTracer() {
         try {
+            if (installedCrashHandler != null) return;
             final Thread.UncaughtExceptionHandler orig = Thread.getDefaultUncaughtExceptionHandler();
-            Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            origCrashHandler = orig;
+            Thread.UncaughtExceptionHandler handler = new Thread.UncaughtExceptionHandler() {
                 @Override
                 public void uncaughtException(Thread t, Throwable e) {
                     try {
@@ -198,7 +203,9 @@ public class Main {
                         orig.uncaughtException(t, e);
                     }
                 }
-            });
+            };
+            installedCrashHandler = handler;
+            Thread.setDefaultUncaughtExceptionHandler(handler);
         } catch (Throwable ignored) {}
     }
 
@@ -699,9 +706,12 @@ public class Main {
         }
     }
 
-    public static final String VERSION = "1.2.56";
+    public static final String VERSION = "1.2.57";
 
-    public static final int VERSION_CODE = 176;
+    public static final int VERSION_CODE = 177;
+
+    private static final Set<Long> realPremiumUsers = ConcurrentHashMap.newKeySet();
+    private static final Set<Long> fakedPremiumUsers = ConcurrentHashMap.newKeySet();
 
     private static final java.util.concurrent.ExecutorService BG_EXEC = java.util.concurrent.Executors.newCachedThreadPool();
 
@@ -721,7 +731,7 @@ public class Main {
 
     private static PowerManager.WakeLock keepLock;
 
-    private static boolean loaded = false;
+    private static volatile boolean loaded = false;
 
     private static volatile long loadElapsedMs = 0L;
 
@@ -795,6 +805,12 @@ public class Main {
 
         public void run() {
 
+            if (!Main.loaded) {
+
+                return;
+
+            }
+
             try {
 
                 Main.presenceTickInternal();
@@ -803,7 +819,7 @@ public class Main {
 
             }
 
-            if (Main.H != null) {
+            if (Main.loaded && Main.H != null) {
 
                 Main.H.postDelayed(this, 5000L);
 
@@ -852,6 +868,10 @@ public class Main {
             }
 
             hm = new HookManager();
+
+            if (!cfg.b("fake_premium", false)) {
+                snapshotRealPremiumUsers();
+            }
 
             hm.init();
 
@@ -933,6 +953,8 @@ public class Main {
 
     public static void unload() {
 
+        loaded = false;
+
         if (hm != null) {
 
             hm.onUnload();
@@ -951,7 +973,39 @@ public class Main {
 
         presenceLoopStarted = false;
 
-        loaded = false;
+        if (H != null) {
+
+            try {
+
+                H.removeCallbacksAndMessages(null);
+
+            } catch (Throwable ignored) {}
+
+        }
+
+        if (db != null) {
+
+            try {
+
+                db.close();
+
+            } catch (Throwable ignored) {}
+
+            db = null;
+
+        }
+
+        try {
+
+            if (installedCrashHandler != null && Thread.getDefaultUncaughtExceptionHandler() == installedCrashHandler) {
+
+                Thread.setDefaultUncaughtExceptionHandler(origCrashHandler);
+
+            }
+
+            installedCrashHandler = null;
+
+        } catch (Throwable ignored) {}
 
     }
 
@@ -978,106 +1032,119 @@ public class Main {
     }
 
     public static void pyClearAllDeleted() {
-        ui(new Runnable() {
-            @Override
-            public final void run() {
-                try {
-                    clearAllDeletedData(null);
-                } catch (Exception e) {
-                    err("pyClearAll", e);
-                }
-            }
-        });
+        clearAllDeletedData(null);
     }
 
     public static void clearAllDeletedData(final Runnable onDone) {
-        try {
-            final Map<Long, ArrayList<Integer>> allDeleted = (db != null) ? db.getAllDeletedByDialog() : new HashMap<Long, ArrayList<Integer>>();
-            for (Map.Entry<Long, Set<Integer>> entry : deletedStore.entrySet()) {
-                long d = entry.getKey();
-                Set<Integer> set = entry.getValue();
-                if (set != null && !set.isEmpty()) {
-                    ArrayList<Integer> list = allDeleted.get(d);
-                    if (list == null) {
-                        list = new ArrayList<>(set);
-                        allDeleted.put(d, list);
-                    } else {
-                        for (Integer mid : set) {
-                            if (!list.contains(mid)) list.add(mid);
-                        }
-                    }
-                }
-            }
-
-            int account = UserConfig.selectedAccount;
-            for (Map.Entry<Long, ArrayList<Integer>> entry : allDeleted.entrySet()) {
-                long did = entry.getKey();
-                ArrayList<Integer> mids = entry.getValue();
-                if (mids == null || mids.isEmpty()) continue;
-                purgeDialogs.add(Long.valueOf(did));
-                HookManager.DeletionBypass.allow(did, mids);
+        final VaultDb localDb = db;
+        Runnable bgRead = new Runnable() {
+            @Override
+            public void run() {
+                final Map<Long, ArrayList<Integer>> allDeleted;
                 try {
-                    int channelId = 0;
-                    if (did < -1000000000000L) {
-                        channelId = (int) (-did - 1000000000000L);
-                    }
-                    MessagesController.getInstance(account).deleteMessages(new ArrayList<>(mids), null, null, did, channelId, false, 0);
-                } catch (Throwable t) {
-                    err("delAllMsg", new Exception(t));
-                }
-            }
-
-            BaseFragment frag = LaunchActivity.getLastFragment();
-            if (frag instanceof ChatActivity) {
-                ChatActivity ca = (ChatActivity) frag;
-                long openDid = ca.getDialogId();
-                ArrayList<Integer> openMids = allDeleted.get(openDid);
-                if (openMids == null && openDid < -1000000000000L) {
-                    openMids = allDeleted.get(-(-openDid - 1000000000000L));
-                }
-                if (openMids != null && !openMids.isEmpty()) {
-                    animatePurge(openDid, openMids);
-                }
-                try {
-                    Field messagesField = ChatActivity.class.getDeclaredField("messages");
-                    messagesField.setAccessible(true);
-                    ArrayList messages = (ArrayList) messagesField.get(ca);
-                    if (messages != null) {
-                        Iterator it = messages.iterator();
-                        boolean changed = false;
-                        while (it.hasNext()) {
-                            Object obj = it.next();
-                            if (obj instanceof MessageObject) {
-                                MessageObject mo = (MessageObject) obj;
-                                if (mo.deleted || isDeletedMsg(mo)) {
-                                    it.remove();
-                                    changed = true;
+                    allDeleted = (localDb != null) ? localDb.getAllDeletedByDialog() : new HashMap<Long, ArrayList<Integer>>();
+                    for (Map.Entry<Long, Set<Integer>> entry : deletedStore.entrySet()) {
+                        long d = entry.getKey();
+                        Set<Integer> set = entry.getValue();
+                        if (set != null && !set.isEmpty()) {
+                            ArrayList<Integer> list = allDeleted.get(d);
+                            if (list == null) {
+                                list = new ArrayList<>(set);
+                                allDeleted.put(d, list);
+                            } else {
+                                for (Integer mid : set) {
+                                    if (!list.contains(mid)) list.add(mid);
                                 }
                             }
                         }
-                        if (changed) {
-                            ca.updateMessagesVisiblePart(true);
-                            ViewGroup chatListView = ca.getChatListView();
-                            if (chatListView instanceof RecyclerView) {
-                                RecyclerView.Adapter adapter = ((RecyclerView) chatListView).getAdapter();
-                                if (adapter != null) adapter.notifyDataSetChanged();
-                            }
-                        }
                     }
-                } catch (Throwable ignored) {}
-            }
+                    if (localDb != null) {
+                        localDb.clearAllDeleted();
+                    }
+                } catch (Throwable t) {
+                    err("clearAllDeletedData", new Exception(t));
+                    if (onDone != null) ui(onDone);
+                    return;
+                }
+                ui(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            int account = UserConfig.selectedAccount;
+                            for (Map.Entry<Long, ArrayList<Integer>> entry : allDeleted.entrySet()) {
+                                long did = entry.getKey();
+                                ArrayList<Integer> mids = entry.getValue();
+                                if (mids == null || mids.isEmpty()) continue;
+                                purgeDialogs.add(Long.valueOf(did));
+                                HookManager.DeletionBypass.allow(did, mids);
+                                try {
+                                    int channelId = 0;
+                                    if (did < -1000000000000L) {
+                                        channelId = (int) (-did - 1000000000000L);
+                                    }
+                                    MessagesController.getInstance(account).deleteMessages(new ArrayList<>(mids), null, null, did, channelId, false, 0);
+                                } catch (Throwable t) {
+                                    err("delAllMsg", new Exception(t));
+                                }
+                            }
 
-            if (db != null) {
-                db.clearAllDeleted();
+                            BaseFragment frag = LaunchActivity.getLastFragment();
+                            if (frag instanceof ChatActivity) {
+                                ChatActivity ca = (ChatActivity) frag;
+                                long openDid = ca.getDialogId();
+                                ArrayList<Integer> openMids = allDeleted.get(openDid);
+                                if (openMids == null && openDid < -1000000000000L) {
+                                    openMids = allDeleted.get(-(-openDid - 1000000000000L));
+                                }
+                                if (openMids != null && !openMids.isEmpty()) {
+                                    animatePurge(openDid, openMids);
+                                }
+                                try {
+                                    Field messagesField = ChatActivity.class.getDeclaredField("messages");
+                                    messagesField.setAccessible(true);
+                                    ArrayList messages = (ArrayList) messagesField.get(ca);
+                                    if (messages != null) {
+                                        Iterator it = messages.iterator();
+                                        boolean changed = false;
+                                        while (it.hasNext()) {
+                                            Object obj = it.next();
+                                            if (obj instanceof MessageObject) {
+                                                MessageObject mo = (MessageObject) obj;
+                                                if (mo.deleted || isDeletedMsg(mo)) {
+                                                    it.remove();
+                                                    changed = true;
+                                                }
+                                            }
+                                        }
+                                        if (changed) {
+                                            ca.updateMessagesVisiblePart(true);
+                                            ViewGroup chatListView = ca.getChatListView();
+                                            if (chatListView instanceof RecyclerView) {
+                                                RecyclerView.Adapter adapter = ((RecyclerView) chatListView).getAdapter();
+                                                if (adapter != null) adapter.notifyDataSetChanged();
+                                            }
+                                        }
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+
+                            deletedStore.clear();
+                            justPurged.clear();
+                            readDatesCache.clear();
+                            refreshCells();
+                        } catch (Throwable t) {
+                            err("clearAllDeletedData", new Exception(t));
+                        }
+                        if (onDone != null) onDone.run();
+                    }
+                });
             }
-            deletedStore.clear();
-            justPurged.clear();
-            readDatesCache.clear();
-            refreshCells();
-        } catch (Throwable t) {
-            err("clearAllDeletedData", new Exception(t));
+        };
+        if (localDb != null) {
+            localDb.postToDbThread(bgRead);
+        } else {
+            runBg(bgRead);
         }
-        if (onDone != null) onDone.run();
     }
 
     public static void pySyncAllChats() {
@@ -2199,6 +2266,21 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
     }
 
+    private static void snapshotRealPremiumUsers() {
+        for (int i = 0; i < 16; i++) {
+            try {
+                UserConfig uc = UserConfig.getInstance(i);
+                if (uc != null && uc.isClientActivated()) {
+                    long uid = uc.getClientUserId();
+                    TLRPC.User cu = uc.getCurrentUser();
+                    if (cu != null && cu.premium && !fakedPremiumUsers.contains(Long.valueOf(uid))) {
+                        realPremiumUsers.add(Long.valueOf(uid));
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
     private static void applyLocalPremium() {
 
         for (int i = 0; i < 16; i++) {
@@ -2214,6 +2296,16 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                     TLRPC.User currentUser = userConfig.getCurrentUser();
 
                     if (currentUser != null) {
+
+                        if (currentUser.premium && !fakedPremiumUsers.contains(Long.valueOf(clientUserId))) {
+
+                            realPremiumUsers.add(Long.valueOf(clientUserId));
+
+                        } else if (!realPremiumUsers.contains(Long.valueOf(clientUserId))) {
+
+                            fakedPremiumUsers.add(Long.valueOf(clientUserId));
+
+                        }
 
                         setPremium(currentUser, true);
 
@@ -2257,31 +2349,31 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             try {
 
-                Class<?> cls = Class.forName("org.telegram.messenger.NotificationCenter");
+                UserConfig userConfig = UserConfig.getInstance(i);
 
-                Object invoke = cls.getMethod("getInstance", Integer.TYPE).invoke(null, Integer.valueOf(i));
+                if (userConfig == null || !userConfig.isClientActivated()) {
 
-                Field declaredField = cls.getDeclaredField("updateInterfaces");
+                    continue;
 
-                declaredField.setAccessible(true);
+                }
 
-                cls.getMethod("postNotificationName", Integer.TYPE, Object[].class).invoke(invoke, Integer.valueOf(declaredField.getInt(null)), new Object[]{3});
+                NotificationCenter nc = NotificationCenter.getInstance(i);
+
+                if (nc == null) {
+
+                    continue;
+
+                }
+
+                nc.postNotificationName(NotificationCenter.updateInterfaces, Integer.valueOf(3));
 
                 try {
 
-                    Field declaredField2 = cls.getDeclaredField("userEmojiStatusUpdated");
-
-                    declaredField2.setAccessible(true);
-
-                    int i2 = declaredField2.getInt(null);
-
-                    UserConfig userConfig = UserConfig.getInstance(i);
-
-                    TLRPC.User currentUser = userConfig != null ? userConfig.getCurrentUser() : null;
+                    TLRPC.User currentUser = userConfig.getCurrentUser();
 
                     if (currentUser != null) {
 
-                        cls.getMethod("postNotificationName", Integer.TYPE, Object[].class).invoke(invoke, Integer.valueOf(i2), new Object[]{currentUser});
+                        nc.postNotificationName(NotificationCenter.userEmojiStatusUpdated, currentUser);
 
                     }
 
@@ -2944,21 +3036,43 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         TLRPC.User currentUser;
 
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 16; i++) {
 
             try {
 
                 UserConfig userConfig = UserConfig.getInstance(i);
 
-                if (userConfig != null && userConfig.isClientActivated() && (currentUser = userConfig.getCurrentUser()) != null) {
+                if (userConfig != null && userConfig.isClientActivated()) {
 
-                    setPremium(currentUser, false);
+                    long clientUserId = userConfig.getClientUserId();
+
+                    if (realPremiumUsers.contains(Long.valueOf(clientUserId))) {
+
+                        continue;
+
+                    }
+
+                    if ((currentUser = userConfig.getCurrentUser()) != null) {
+
+                        setPremium(currentUser, false);
+
+                    }
+
+                    try {
+
+                        TLRPC.User user = MessagesController.getInstance(i).getUser(Long.valueOf(clientUserId));
+
+                        if (user != null) {
+
+                            setPremium(user, false);
+
+                        }
+
+                    } catch (Exception ignored) {}
 
                 }
 
             } catch (Exception e) {
-
-                return;
 
             }
 
@@ -4778,15 +4892,18 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             ArrayList<TLRPC.Message> list = new ArrayList<>();
 
+            SQLiteDatabase db = null;
+            Cursor c = null;
+
             try {
 
                 File pyDb = new File(new File(ApplicationLoader.applicationContext.getFilesDir(), "exteramax"), "vault.db");
 
                 if (pyDb.exists()) {
 
-                    SQLiteDatabase db = SQLiteDatabase.openDatabase(pyDb.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+                    db = SQLiteDatabase.openDatabase(pyDb.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
 
-                    Cursor c = db.rawQuery("SELECT ver, timestamp, data, text FROM revisions WHERE dialog_id=? AND message_id=? ORDER BY ver ASC",
+                    c = db.rawQuery("SELECT ver, timestamp, data, text FROM revisions WHERE dialog_id=? AND message_id=? ORDER BY ver ASC",
 
                             new String[]{String.valueOf(did), String.valueOf(mid)});
 
@@ -4856,13 +4973,18 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                     }
 
-                    c.close();
-
-                    db.close();
-
                 }
 
             } catch (Throwable t) {
+
+            } finally {
+
+                if (c != null) {
+                    try { c.close(); } catch (Throwable ignored) {}
+                }
+                if (db != null) {
+                    try { db.close(); } catch (Throwable ignored) {}
+                }
 
             }
 
@@ -6773,6 +6895,8 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         private final Set<Long> readWhitelist = ConcurrentHashMap.newKeySet();
 
+        private final Set<String> editedKeys = ConcurrentHashMap.newKeySet();
+
         private final ArrayList<String> regex = new ArrayList<>();
 
         private final HandlerThread dbThread;
@@ -6793,6 +6917,12 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             loadKeys();
 
+        }
+
+        public void close() {
+            try { dbHandler.removeCallbacksAndMessages(null); } catch (Throwable ignored) {}
+            try { dbThread.quitSafely(); } catch (Throwable ignored) {}
+            try { helper.close(); } catch (Throwable ignored) {}
         }
 
         void postToDbThread(Runnable r) { dbHandler.post(r); }
@@ -6991,6 +7121,19 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                 }
                 rawQuery3.close();
                 Main.RegexFiltersStore.load(rxList);
+                this.editedKeys.clear();
+                Cursor rawEdits = null;
+                try {
+                    rawEdits = writableDatabase.rawQuery("SELECT DISTINCT did, mid FROM message_edits WHERE ver > 0", null);
+                    while (rawEdits.moveToNext()) {
+                        this.editedKeys.add(rawEdits.getLong(0) + ":" + rawEdits.getInt(1));
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (rawEdits != null) {
+                        try { rawEdits.close(); } catch (Throwable ignored) {}
+                    }
+                }
                 if (!Main.deletedStore.isEmpty() && Main.hm != null) {
                     Main.hm.ensureDynamicHooks();
                 }
@@ -7787,27 +7930,7 @@ public boolean addRegex(String str) {
 
         public boolean hasEdits(long j, int i) {
 
-            try {
-
-                boolean z = true;
-
-                Cursor rawQuery = this.helper.getReadableDatabase().rawQuery("SELECT MAX(ver) FROM message_edits WHERE did=? AND mid=?", new String[]{String.valueOf(j), String.valueOf(i)});
-
-                if (!rawQuery.moveToFirst() || rawQuery.isNull(0) || rawQuery.getInt(0) <= 0) {
-
-                    z = false;
-
-                }
-
-                rawQuery.close();
-
-                return z;
-
-            } catch (Exception e) {
-
-                return false;
-
-            }
+            return this.editedKeys.contains(j + ":" + i);
 
         }
 
@@ -7957,11 +8080,13 @@ public boolean addRegex(String str) {
 
                     try {
 
+                        int max = 1;
                         Cursor rawQuery = writableDatabase.rawQuery("SELECT MAX(ver) FROM message_edits WHERE did=? AND mid=?", new String[]{String.valueOf(fJ), String.valueOf(fI)});
-
-                        int max = (!rawQuery.moveToFirst() || rawQuery.isNull(0)) ? 1 : Math.max(1, rawQuery.getInt(0) + 1);
-
-                        rawQuery.close();
+                        try {
+                            max = (!rawQuery.moveToFirst() || rawQuery.isNull(0)) ? 1 : Math.max(1, rawQuery.getInt(0) + 1);
+                        } finally {
+                            rawQuery.close();
+                        }
 
                         SQLiteStatement compileStatement = writableDatabase.compileStatement("INSERT INTO message_edits(did,mid,ver,date,data) VALUES(?,?,?,?,?)");
 
@@ -7988,6 +8113,8 @@ public boolean addRegex(String str) {
                         compileStatement.close();
 
                         writableDatabase.setTransactionSuccessful();
+
+                        this.editedKeys.add(fJ + ":" + fI);
 
                     } finally {
 
@@ -8032,6 +8159,8 @@ public boolean addRegex(String str) {
                         this.rem.clear();
 
                         this.remTsCache.clear();
+
+                        this.editedKeys.clear();
 
                     } finally {
 
@@ -9915,14 +10044,29 @@ try {
                             Object res = param.getResult();
                             if (res instanceof ArrayList) {
                                 ArrayList list = (ArrayList) res;
-                                for (int i = list.size() - 1; i >= 0; i--) {
+                                ArrayList filtered = null;
+                                for (int i = 0; i < list.size(); i++) {
                                     Object o = list.get(i);
+                                    boolean hide = false;
                                     if (o instanceof TLRPC.Dialog) {
                                         TLRPC.Dialog d = (TLRPC.Dialog) o;
                                         if (ShadowbanStore.hidesDialog(d.id)) {
-                                            list.remove(i);
+                                            hide = true;
                                         }
                                     }
+                                    if (hide) {
+                                        if (filtered == null) {
+                                            filtered = new ArrayList(list.size());
+                                            for (int j = 0; j < i; j++) {
+                                                filtered.add(list.get(j));
+                                            }
+                                        }
+                                    } else if (filtered != null) {
+                                        filtered.add(o);
+                                    }
+                                }
+                                if (filtered != null) {
+                                    param.setResult(filtered);
                                 }
                             }
                         } catch (Throwable t) {}
@@ -9976,7 +10120,8 @@ try {
                             public void afterHookedMethod(MethodHookParam param) {
                                 try {
                                     final ProfileActivity profile = (ProfileActivity) param.thisObject;
-                                    Object rawUid = Main.gf(profile, "user_id");
+                                    Object rawUid = Main.gf(profile, "userId");
+                                    if (!(rawUid instanceof Number)) rawUid = Main.gf(profile, "user_id");
                                     if (!(rawUid instanceof Number)) return;
                                     final long userId = ((Number) rawUid).longValue();
                                     if (userId <= 0) return;
@@ -12170,7 +12315,7 @@ private void go() throws Exception {
             return Main.isDeletedMsg(mo);
         }
 
-        private int outboundsSaveCount = -1;
+        private final ThreadLocal<ArrayList<Integer>> outboundsSaveStack = new ThreadLocal<>();
 
         private void hkDrawOutbounds() {
 
@@ -12188,6 +12333,8 @@ private void go() throws Exception {
 
                             public void beforeHookedMethod(XC_MethodHook.MethodHookParam param) {
 
+                                int saveCount = -1;
+
                                 try {
 
                                     ChatMessageCell cell = (ChatMessageCell) param.thisObject;
@@ -12204,11 +12351,49 @@ private void go() throws Exception {
 
                                         Canvas canvas = (Canvas) param.args[0];
 
-                                        outboundsSaveCount = canvas.saveLayerAlpha(null, (int) (transitionAlpha * 255.0f));
+                                        int w = cell.getWidth();
+
+                                        int h = cell.getHeight();
+
+                                        if (w > 0 && h > 0) {
+
+                                            saveCount = canvas.saveLayerAlpha(0, 0, w, h, (int) (transitionAlpha * 255.0f));
+
+                                        } else {
+
+                                            saveCount = canvas.saveLayerAlpha(null, (int) (transitionAlpha * 255.0f));
+
+                                        }
 
                                     }
 
                                 } catch (Throwable t) {}
+
+                                if (saveCount >= 0) {
+
+                                    ArrayList<Integer> stack = outboundsSaveStack.get();
+
+                                    if (stack == null) {
+
+                                        stack = new ArrayList<>(4);
+
+                                        outboundsSaveStack.set(stack);
+
+                                    }
+
+                                    stack.add(Integer.valueOf(saveCount));
+
+                                } else {
+
+                                    ArrayList<Integer> stack = outboundsSaveStack.get();
+
+                                    if (stack != null && !stack.isEmpty()) {
+
+                                        stack.add(Integer.valueOf(-1));
+
+                                    }
+
+                                }
 
                             }
 
@@ -12218,13 +12403,25 @@ private void go() throws Exception {
 
                                 try {
 
-                                    if (outboundsSaveCount >= 0) {
+                                    ArrayList<Integer> stack = outboundsSaveStack.get();
 
-                                        Canvas canvas = (Canvas) param.args[0];
+                                    if (stack != null && !stack.isEmpty()) {
 
-                                        canvas.restoreToCount(outboundsSaveCount);
+                                        int saveCount = stack.remove(stack.size() - 1).intValue();
 
-                                        outboundsSaveCount = -1;
+                                        if (stack.isEmpty()) {
+
+                                            outboundsSaveStack.remove();
+
+                                        }
+
+                                        if (saveCount >= 0) {
+
+                                            Canvas canvas = (Canvas) param.args[0];
+
+                                            canvas.restoreToCount(saveCount);
+
+                                        }
 
                                     }
 
@@ -12591,8 +12788,8 @@ private void go() throws Exception {
                                             }
                                         }
 
-                                        boolean saveOwn = Main.cfg.b("track_own_deletions", true);
-                                        if (!saveOwn && !notYetDeleted.isEmpty()) {
+                                        boolean skipOwn = Main.cfg.b("track_own_deletions", false);
+                                        if (skipOwn && !notYetDeleted.isEmpty()) {
                                             DeletionBypass.allow(effectiveDid, notYetDeleted);
                                             if (did != 0 && did != effectiveDid) DeletionBypass.allow(did, notYetDeleted);
                                         }
@@ -12681,14 +12878,13 @@ private void go() throws Exception {
                             private final ThreadLocal<List<TLRPC.Message>> hiddenTL = new ThreadLocal<>();
                             private Boolean origReadDatesPrivate = null;
                             private Integer origExpirePeriod = null;
-                            private ChatActivity currentCa = null;
 
                             @Override
                             public void beforeHookedMethod(MethodHookParam param) {
                                 try {
                                     if (param.thisObject instanceof ChatActivity) {
                                         ChatActivity ca = (ChatActivity) param.thisObject;
-                                        currentCa = ca;
+                                        HookManager.this.currentCa = ca;
                                         if (fUInfo != null) {
                                             try {
                                                 TLRPC.UserFull uf = (TLRPC.UserFull) fUInfo.get(ca);
@@ -12725,11 +12921,13 @@ private void go() throws Exception {
                             @Override
                             public void afterHookedMethod(MethodHookParam param) {
                                 try {
-                                    if (currentCa != null) {
+                                    ChatActivity caRef = HookManager.this.currentCa;
+                                    HookManager.this.currentCa = null;
+                                    if (caRef != null) {
                                         if (origReadDatesPrivate != null) {
                                             if (fUInfo != null) {
                                                 try {
-                                                    TLRPC.UserFull uf = (TLRPC.UserFull) fUInfo.get(currentCa);
+                                                    TLRPC.UserFull uf = (TLRPC.UserFull) fUInfo.get(caRef);
                                                     if (uf != null) {
                                                         uf.read_dates_private = origReadDatesPrivate.booleanValue();
                                                     }
@@ -12737,7 +12935,7 @@ private void go() throws Exception {
                                             }
                                             origReadDatesPrivate = null;
                                         }
-                                        MessagesController mc = currentCa.getMessagesController();
+                                        MessagesController mc = caRef.getMessagesController();
                                         if (mc != null && origExpirePeriod != null) {
                                             mc.pmReadDateExpirePeriod = origExpirePeriod.intValue();
                                             origExpirePeriod = null;
@@ -12745,7 +12943,7 @@ private void go() throws Exception {
 
                                         // Restore from cloud context menu item
                                         if (Boolean.TRUE.equals(param.getResult())) {
-                                            final ChatActivity chatAct = currentCa;
+                                            final ChatActivity chatAct = caRef;
                                             MessageObject selMsg = null;
                                             if (param.args != null && param.args.length > 0 && param.args[0] instanceof org.telegram.ui.Cells.ChatMessageCell) {
                                                 selMsg = ((org.telegram.ui.Cells.ChatMessageCell) param.args[0]).getMessageObject();
@@ -12777,7 +12975,6 @@ private void go() throws Exception {
                                                 }
                                             }
                                         }
-                                        currentCa = null;
                                     }
                                     List<TLRPC.Message> hidden = hiddenTL.get();
                                     if (hidden != null) {
@@ -12786,7 +12983,9 @@ private void go() throws Exception {
                                             if (msg != null) msg.noforwards = true;
                                         }
                                     }
-                                } catch (Throwable t) {}
+                                } catch (Throwable t) {
+                                    HookManager.this.currentCa = null;
+                                }
                             }
                         }));
                     }
@@ -13068,11 +13267,21 @@ private void go() throws Exception {
 
             try {
 
+                Field fChatListViewTmp = null;
+                try {
+                    fChatListViewTmp = ChatActivity.class.getDeclaredField("chatListView");
+                    fChatListViewTmp.setAccessible(true);
+                } catch (Exception ignored) {}
+                final Field fChatListView = fChatListViewTmp;
+
                 Method declaredMethod3 = ChatActivity.class.getDeclaredMethod("startMultiselect", Integer.TYPE);
 
                 declaredMethod3.setAccessible(true);
 
                 this.hooks.add(XposedBridge.hookMethod(declaredMethod3, new XC_MethodHook() {
+
+                    private Field fMultiSelListener = null;
+                    private Class<?> fMultiSelCls = null;
 
                     public void afterHookedMethod(XC_MethodHook.MethodHookParam methodHookParam) {
 
@@ -13080,11 +13289,13 @@ private void go() throws Exception {
 
                             try {
 
-                                Field declaredField = ChatActivity.class.getDeclaredField("chatListView");
+                                if (fChatListView == null) {
 
-                                declaredField.setAccessible(true);
+                                    return;
 
-                                Object obj = declaredField.get(methodHookParam.thisObject);
+                                }
+
+                                Object obj = fChatListView.get(methodHookParam.thisObject);
 
                                 if (obj == null) {
 
@@ -13092,11 +13303,13 @@ private void go() throws Exception {
 
                                 }
 
-                                Field declaredField2 = obj.getClass().getDeclaredField("multiSelectionListener");
+                                if (fMultiSelListener == null || fMultiSelCls != obj.getClass()) {
+                                    fMultiSelListener = obj.getClass().getDeclaredField("multiSelectionListener");
+                                    fMultiSelListener.setAccessible(true);
+                                    fMultiSelCls = obj.getClass();
+                                }
 
-                                declaredField2.setAccessible(true);
-
-                                Object obj2 = declaredField2.get(obj);
+                                Object obj2 = fMultiSelListener.get(obj);
 
                                 if (obj2 == null) {
 
@@ -13614,6 +13827,13 @@ private void go() throws Exception {
 
             try {
 
+                Field fSelTmp = null;
+                try {
+                    fSelTmp = ChatActivity.class.getDeclaredField("selectedObject");
+                    fSelTmp.setAccessible(true);
+                } catch (Exception ignore) {}
+                final Field fSelectedObject = fSelTmp;
+
                 this.hooks.add(XposedBridge.hookMethod(ChatActivity.class.getDeclaredMethod("processSelectedOption", Integer.TYPE), new XC_MethodHook() {
 
                     @Override
@@ -13628,15 +13848,11 @@ private void go() throws Exception {
 
                                 MessageObject mo = null;
 
-                                try {
-
-                                    Field declaredField = ChatActivity.class.getDeclaredField("selectedObject");
-
-                                    declaredField.setAccessible(true);
-
-                                    mo = (MessageObject) declaredField.get(methodHookParam.thisObject);
-
-                                } catch (Exception ignore) {}
+                                if (fSelectedObject != null) {
+                                    try {
+                                        mo = (MessageObject) fSelectedObject.get(methodHookParam.thisObject);
+                                    } catch (Exception ignore) {}
+                                }
 
                                 if (mo != null) {
 
@@ -14372,6 +14588,12 @@ private void go() throws Exception {
 
             Method[] declaredMethods;
 
+            Class<?> clsBqTmp = null;
+            try {
+                clsBqTmp = Class.forName("org.telegram.tgnet.TLRPC$TL_messageEntityBlockquote");
+            } catch (Throwable ignored) {}
+            final Class<?> clsBlockquote = clsBqTmp;
+
             try {
 
                 for (Method method : SendMessagesHelper.class.getDeclaredMethods()) {
@@ -14512,15 +14734,19 @@ private void go() throws Exception {
 
                                                 try {
 
-                                                    Object blockquote = Class.forName("org.telegram.tgnet.TLRPC$TL_messageEntityBlockquote").newInstance();
+                                                    if (clsBlockquote != null) {
 
-                                                    Main.sf(blockquote, "offset", 0);
+                                                        Object blockquote = clsBlockquote.newInstance();
 
-                                                    Main.sf(blockquote, "length", Integer.valueOf(Math.max(0, combined.length() - 1)));
+                                                        Main.sf(blockquote, "offset", 0);
 
-                                                    Main.sf(blockquote, "collapsed", true);
+                                                        Main.sf(blockquote, "length", Integer.valueOf(Math.max(0, combined.length() - 1)));
 
-                                                    entities.add(blockquote);
+                                                        Main.sf(blockquote, "collapsed", true);
+
+                                                        entities.add(blockquote);
+
+                                                    }
 
                                                 } catch (Exception e2) {
 
@@ -14546,7 +14772,53 @@ private void go() throws Exception {
 
                                                 if (existingEntities instanceof ArrayList) {
 
-                                                    entities.addAll((ArrayList) existingEntities);
+                                                    int shift = combined.length();
+
+                                                    for (Object entObj : (ArrayList) existingEntities) {
+
+                                                        if (entObj instanceof TLRPC.MessageEntity) {
+
+                                                            TLRPC.MessageEntity origEnt = (TLRPC.MessageEntity) entObj;
+
+                                                            try {
+
+                                                                SerializedData sd = new SerializedData(origEnt.getObjectSize());
+
+                                                                origEnt.serializeToStream(sd);
+
+                                                                byte[] raw = sd.toByteArray();
+
+                                                                sd.cleanup();
+
+                                                                SerializedData rd = new SerializedData(raw);
+
+                                                                TLRPC.MessageEntity cloned = TLRPC.MessageEntity.TLdeserialize(rd, rd.readInt32(false), false);
+
+                                                                rd.cleanup();
+
+                                                                if (cloned != null) {
+
+                                                                    cloned.offset += shift;
+
+                                                                    entities.add(cloned);
+
+                                                                    continue;
+
+                                                                }
+
+                                                            } catch (Throwable ignored) {}
+
+                                                            origEnt.offset += shift;
+
+                                                            entities.add(origEnt);
+
+                                                        } else if (entObj != null) {
+
+                                                            entities.add(entObj);
+
+                                                        }
+
+                                                    }
 
                                                 }
 
@@ -15162,9 +15434,7 @@ private void go() throws Exception {
 
                             UserConfig userConfig = (UserConfig) methodHookParam.thisObject;
 
-                            TLRPC.User currentUser = userConfig.getCurrentUser();
-
-                            if (currentUser != null && currentUser.id == userConfig.getClientUserId()) {
+                            if (userConfig != null && userConfig.isClientActivated()) {
 
                                 methodHookParam.setResult(true);
 
@@ -15179,42 +15449,6 @@ private void go() throws Exception {
                 }));
 
             } catch (Exception e) {
-
-            }
-
-            try {
-
-                this.hooks.add(XposedBridge.hookMethod(UserConfig.class.getDeclaredMethod("hasPremium", new Class[0]), new XC_MethodHook() {
-
-                    public void beforeHookedMethod(XC_MethodHook.MethodHookParam methodHookParam) {
-
-                        if (!Main.cfg.b("fake_premium", false)) {
-
-                            return;
-
-                        }
-
-                        try {
-
-                            UserConfig userConfig = (UserConfig) methodHookParam.thisObject;
-
-                            TLRPC.User currentUser = userConfig.getCurrentUser();
-
-                            if (currentUser != null && currentUser.id == userConfig.getClientUserId()) {
-
-                                methodHookParam.setResult(true);
-
-                            }
-
-                        } catch (Exception e2) {
-
-                        }
-
-                    }
-
-                }));
-
-            } catch (Exception e2) {
 
             }
 
@@ -16062,19 +16296,25 @@ private void go() throws Exception {
                             long did = (param.args != null && param.args.length > 0 && param.args[0] instanceof Number)
                                     ? ((Number) param.args[0]).longValue() : 0L;
                             if (did != 0L) {
-                                String scope = "group";
+                                String key = "local_read_groups";
+                                String fallbackKey = "local_read_group";
                                 if (did > 0L) {
-                                    scope = "private";
+                                    key = "local_read_private";
+                                    fallbackKey = null;
                                 } else {
                                     MessagesController mc = (param.thisObject instanceof MessagesController)
                                             ? (MessagesController) param.thisObject
                                             : MessagesController.getInstance(UserConfig.selectedAccount);
                                     TLRPC.Chat chat = mc != null ? mc.getChat(Long.valueOf(-did)) : null;
                                     if (chat != null && ChatObject.isChannel(chat) && !chat.megagroup) {
-                                        scope = "channel";
+                                        key = "local_read_channels";
+                                        fallbackKey = "local_read_channel";
                                     }
                                 }
-                                if (!Main.cfg.b("local_read_" + scope, true)) {
+                                boolean allowLocalRead = Main.cfg.prefs().contains(key)
+                                        ? Main.cfg.b(key, true)
+                                        : (fallbackKey != null ? Main.cfg.b(fallbackKey, true) : true);
+                                if (!allowLocalRead) {
                                     param.setResult(null);
                                 }
                             }
@@ -16281,6 +16521,25 @@ private void go() throws Exception {
 
         }
 
+        private volatile ChatActivity currentCa = null;
+
+        private static synchronized void unbindAllDeletedEmojiDrawables() {
+            try {
+                ArrayList<ChatMessageCell> cells = new ArrayList<>();
+                cells.addAll(deletedEmojiDrawables.keySet());
+                for (ChatMessageCell c : deletedEmojiListeners.keySet()) {
+                    if (!cells.contains(c)) cells.add(c);
+                }
+                for (ChatMessageCell cell : cells) {
+                    if (cell != null) {
+                        unbindDeletedEmojiDrawable(cell);
+                    }
+                }
+                deletedEmojiDrawables.clear();
+                deletedEmojiListeners.clear();
+            } catch (Throwable ignored) {}
+        }
+
         public void onUnload() {
 
             ownStatusBlock = false;
@@ -16288,6 +16547,18 @@ private void go() throws Exception {
             ownStatusViews.clear();
 
             ownStatusLastText = null;
+
+            currentCa = null;
+
+            unbindAllDeletedEmojiDrawables();
+
+            deletedCellIds.clear();
+
+            pendingDel.clear();
+
+            Main.injectedMenus.clear();
+
+            Main.injectedMenuIds.clear();
 
             updatesHooked = false;
             premHooked = false;
