@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
@@ -28,8 +29,10 @@ import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
@@ -49,6 +52,7 @@ import android.util.Log;
 import android.util.SparseArray;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -165,6 +169,210 @@ import org.telegram.ui.SecretVoicePlayer;
 import org.telegram.ui.SettingsActivity;
 
 public class Main {
+
+    // ==================== Material Design 3 (M3 / Material You) ====================
+
+    public static class M3Palette {
+        public final boolean dark;
+        public final int surface;
+        public final int surfaceContainerLow;
+        public final int surfaceContainer;
+        public final int surfaceContainerHigh;
+        public final int surfaceContainerHighest;
+
+        public final int primary;
+        public final int onPrimary;
+        public final int primaryContainer;
+        public final int onPrimaryContainer;
+
+        public final int secondaryContainer;
+        public final int onSecondaryContainer;
+
+        public final int onSurface;
+        public final int onSurfaceVariant;
+        public final int outline;
+        public final int outlineVariant;
+
+        public final int error;
+        public final int errorContainer;
+        public final int onErrorContainer;
+
+        private static int getSysColor(Context ctx, String name, int fallback) {
+            if (ctx != null && Build.VERSION.SDK_INT >= 31) {
+                try {
+                    int id = ctx.getResources().getIdentifier(name, "color", "android");
+                    if (id != 0) {
+                        return ctx.getColor(id);
+                    }
+                } catch (Throwable ignored) {}
+            }
+            return fallback;
+        }
+
+        private static int blend(int color1, int color2, float ratio) {
+            float inv = 1.0f - ratio;
+            int r = (int) (Color.red(color1) * inv + Color.red(color2) * ratio);
+            int g = (int) (Color.green(color1) * inv + Color.green(color2) * ratio);
+            int b = (int) (Color.blue(color1) * inv + Color.blue(color2) * ratio);
+            return Color.rgb(Math.min(255, Math.max(0, r)), Math.min(255, Math.max(0, g)), Math.min(255, Math.max(0, b)));
+        }
+
+        public static M3Palette resolve(Context ctx) {
+            boolean isDark = false;
+            try {
+                isDark = Theme.isCurrentThemeDark();
+            } catch (Throwable ignored) {}
+            return new M3Palette(ctx, isDark);
+        }
+
+        private M3Palette(Context ctx, boolean isDark) {
+            this.dark = isDark;
+            if (isDark) {
+                int n900 = getSysColor(ctx, "system_neutral1_900", 0xFF191C20);
+                int n800 = getSysColor(ctx, "system_neutral1_800", 0xFF2E3135);
+                int n1000 = getSysColor(ctx, "system_neutral1_1000", 0xFF0C0E12);
+                int n100 = getSysColor(ctx, "system_neutral1_100", 0xFFE2E2E9);
+                int nv200 = getSysColor(ctx, "system_neutral2_200", 0xFFC4C6D0);
+                int nv400 = getSysColor(ctx, "system_neutral2_400", 0xFF8E9099);
+                int nv700 = getSysColor(ctx, "system_neutral2_700", 0xFF44474F);
+
+                this.surface = blend(n900, n1000, 0.55f);
+                this.surfaceContainerLow = blend(n900, n1000, 0.25f);
+                this.surfaceContainer = n900;
+                this.surfaceContainerHigh = blend(n900, n800, 0.45f);
+                this.surfaceContainerHighest = blend(n900, n800, 0.85f);
+
+                this.primary = getSysColor(ctx, "system_accent1_200", 0xFFB0C6FF);
+                this.onPrimary = getSysColor(ctx, "system_accent1_800", 0xFF002D6E);
+                this.primaryContainer = getSysColor(ctx, "system_accent1_700", 0xFF28437F);
+                this.onPrimaryContainer = getSysColor(ctx, "system_accent1_100", 0xFFD9E2FF);
+
+                this.secondaryContainer = getSysColor(ctx, "system_accent2_700", 0xFF3E4759);
+                this.onSecondaryContainer = getSysColor(ctx, "system_accent2_100", 0xFFDAE2F9);
+
+                this.onSurface = n100;
+                this.onSurfaceVariant = nv200;
+                this.outline = nv400;
+                this.outlineVariant = nv700;
+
+                this.error = 0xFFFFB4AB;
+                this.errorContainer = 0xFF93000A;
+                this.onErrorContainer = 0xFFFFDAD6;
+            } else {
+                int n10 = getSysColor(ctx, "system_neutral1_10", 0xFFFBFBFF);
+                int n50 = getSysColor(ctx, "system_neutral1_50", 0xFFF0F1F8);
+                int n100 = getSysColor(ctx, "system_neutral1_100", 0xFFE3E5EE);
+                int n900 = getSysColor(ctx, "system_neutral1_900", 0xFF1A1B20);
+                int nv700 = getSysColor(ctx, "system_neutral2_700", 0xFF45464F);
+                int nv500 = getSysColor(ctx, "system_neutral2_500", 0xFF757780);
+                int nv200 = getSysColor(ctx, "system_neutral2_200", 0xFFC5C6D0);
+
+                this.surface = blend(n10, n50, 0.25f);
+                this.surfaceContainerLow = blend(n10, n50, 0.55f);
+                this.surfaceContainer = n50;
+                this.surfaceContainerHigh = blend(n50, n100, 0.50f);
+                this.surfaceContainerHighest = n100;
+
+                this.primary = getSysColor(ctx, "system_accent1_600", 0xFF3E5AA9);
+                this.onPrimary = 0xFFFDFDFF;
+                this.primaryContainer = getSysColor(ctx, "system_accent1_100", 0xFFD9E2FF);
+                this.onPrimaryContainer = getSysColor(ctx, "system_accent1_900", 0xFF001945);
+
+                this.secondaryContainer = getSysColor(ctx, "system_accent2_100", 0xFFDAE2F9);
+                this.onSecondaryContainer = getSysColor(ctx, "system_accent2_900", 0xFF131C2B);
+
+                this.onSurface = n900;
+                this.onSurfaceVariant = nv700;
+                this.outline = nv500;
+                this.outlineVariant = nv200;
+
+                this.error = 0xFFBA1A1A;
+                this.errorContainer = 0xFFFFDAD6;
+                this.onErrorContainer = 0xFF410002;
+            }
+        }
+    }
+
+    public static Drawable createM3Ripple(int bgColor, int rippleColor, float topRadiusDp, float bottomRadiusDp, int strokeColor) {
+        float tR = AndroidUtilities.dp(topRadiusDp);
+        float bR = AndroidUtilities.dp(bottomRadiusDp);
+        float[] radii = new float[] { tR, tR, tR, tR, bR, bR, bR, bR };
+
+        GradientDrawable content = new GradientDrawable();
+        content.setColor(bgColor);
+        content.setCornerRadii(radii);
+        if (strokeColor != 0) {
+            content.setStroke(AndroidUtilities.dp(1), strokeColor);
+        }
+
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(0xFFFFFFFF);
+        mask.setCornerRadii(radii);
+
+        return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask);
+    }
+
+    public static GradientDrawable createM3Shape(int bgColor, float topRadiusDp, float bottomRadiusDp, int strokeColor) {
+        float tR = AndroidUtilities.dp(topRadiusDp);
+        float bR = AndroidUtilities.dp(bottomRadiusDp);
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(bgColor);
+        gd.setCornerRadii(new float[] { tR, tR, tR, tR, bR, bR, bR, bR });
+        if (strokeColor != 0) {
+            gd.setStroke(AndroidUtilities.dp(1), strokeColor);
+        }
+        return gd;
+    }
+
+    public static void styleActionBarM3(ActionBar ab, M3Palette pal) {
+        if (ab == null || pal == null) return;
+        try {
+            ab.setBackgroundColor(pal.surface);
+            ab.setTitleColor(pal.onSurface);
+            ab.setSubtitleColor(pal.onSurfaceVariant);
+            ab.setItemsColor(pal.onSurface, false);
+            ab.setItemsBackgroundColor(pal.surfaceContainerHigh, false);
+            ab.setCastShadows(false);
+        } catch (Throwable ignored) {}
+    }
+
+    public static int getNavBarInset(Context ctx) {
+        try {
+            if (AndroidUtilities.navigationBarHeight > 0) {
+                return AndroidUtilities.navigationBarHeight;
+            }
+        } catch (Throwable ignored) {}
+        if (ctx != null) {
+            try {
+                int id = ctx.getResources().getIdentifier("navigation_bar_height", "dimen", "android");
+                if (id > 0) {
+                    return ctx.getResources().getDimensionPixelSize(id);
+                }
+            } catch (Throwable ignored) {}
+        }
+        return 0;
+    }
+
+    public static void styleAlertDialogButtonsM3(org.telegram.ui.ActionBar.AlertDialog dlg, M3Palette pal, boolean destructivePositive) {
+        if (dlg == null || pal == null) return;
+        try {
+            View pos = dlg.getButton(DialogInterface.BUTTON_POSITIVE);
+            if (pos instanceof TextView) {
+                ((TextView) pos).setAllCaps(false);
+                ((TextView) pos).setTextColor(destructivePositive ? pal.error : pal.primary);
+            }
+            View neg = dlg.getButton(DialogInterface.BUTTON_NEGATIVE);
+            if (neg instanceof TextView) {
+                ((TextView) neg).setAllCaps(false);
+                ((TextView) neg).setTextColor(pal.onSurfaceVariant);
+            }
+            View neu = dlg.getButton(DialogInterface.BUTTON_NEUTRAL);
+            if (neu instanceof TextView) {
+                ((TextView) neu).setAllCaps(false);
+                ((TextView) neu).setTextColor(pal.primary);
+            }
+        } catch (Throwable ignored) {}
+    }
 
     private static Thread.UncaughtExceptionHandler origCrashHandler = null;
     private static Thread.UncaughtExceptionHandler installedCrashHandler = null;
@@ -3779,6 +3987,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                 hasOwnBackground = true;
                 Theme.createChatResources(context, false);
                 resourcesProvider = getResourceProvider();
+                final M3Palette pal = M3Palette.resolve(context);
 
                 if (actionBar == null) {
                     actionBar = createActionBar(context);
@@ -3788,6 +3997,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                     actionBar.setOccupyStatusBar(!AndroidUtilities.isTablet());
                     actionBar.setBackButtonDrawable(new BackDrawable(false));
                     actionBar.setAllowOverlayTitle(false);
+                    styleActionBarM3(actionBar, pal);
 
                     actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
                         @Override public void onItemClick(int id) {
@@ -3796,6 +4006,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                             } else if (id == 11) {
                                 try {
                                     if (getParentActivity() == null) return;
+                                    M3Palette dlgPal = M3Palette.resolve(getParentActivity());
                                     org.telegram.ui.ActionBar.AlertDialog.Builder builder = new org.telegram.ui.ActionBar.AlertDialog.Builder(getParentActivity(), resourcesProvider);
                                     builder.setTitle("ExteraMax");
                                     builder.setMessage(tr("Полностью очистить ВСЕ сохранённые удалённые сообщения во всех чатах?","Completely clear ALL saved deleted messages across all chats?"));
@@ -3808,12 +4019,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                                     builder.setNegativeButton(tr("Отмена","Cancel"), (dialog, which) -> dialog.dismiss());
                                     org.telegram.ui.ActionBar.AlertDialog dlg = builder.create();
                                     showDialog(dlg);
-                                    try {
-                                        TextView posBtn = (TextView) dlg.getButton(DialogInterface.BUTTON_POSITIVE);
-                                        if (posBtn != null) {
-                                            posBtn.setTextColor(Theme.getColor(Theme.key_text_RedBold, resourcesProvider));
-                                        }
-                                    } catch (Throwable ignored) {}
+                                    styleAlertDialogButtonsM3(dlg, dlgPal, true);
                                 } catch (Throwable ignored) {}
                             }
                         }
@@ -3839,11 +4045,12 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                 contentView.setBackgroundImage(Theme.getCachedWallpaper(), Theme.isWallpaperMotion());
 
                 int topInset = ActionBar.getCurrentActionBarHeight() + (actionBar != null && actionBar.getOccupyStatusBar() ? AndroidUtilities.statusBarHeight : 0);
+                int bottomInset = AndroidUtilities.dp(24) + getNavBarInset(context);
 
                 chatListView = new RecyclerListView(context, resourcesProvider);
                 chatListView.setClipChildren(false);
                 chatListView.setClipToPadding(false);
-                chatListView.setPadding(0, AndroidUtilities.dp(8) + topInset, 0, AndroidUtilities.dp(16));
+                chatListView.setPadding(0, AndroidUtilities.dp(8) + topInset, 0, bottomInset);
                 chatListView.setLayoutManager(new LinearLayoutManager(context));
                 chatListView.setItemAnimator(null);
 
@@ -3854,11 +4061,15 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                 emptyView = new TextView(context);
                 emptyView.setText(LocaleController.getString(R.string.NoResult));
-                emptyView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
-                emptyView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+                emptyView.setTextColor(pal.onSurfaceVariant);
+                emptyView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+                emptyView.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
                 emptyView.setGravity(Gravity.CENTER);
+                emptyView.setPadding(AndroidUtilities.dp(24), AndroidUtilities.dp(14), AndroidUtilities.dp(24), AndroidUtilities.dp(14));
+                emptyView.setBackground(createM3Shape(pal.surfaceContainer, 24, 24, 0));
+                emptyView.setElevation(0f);
                 emptyView.setVisibility(View.GONE);
-                contentView.addView(emptyView, LayoutHelper.createFrame(-2, -2, Gravity.CENTER));
+                contentView.addView(emptyView, LayoutHelper.createFrame(-2, -2, Gravity.CENTER, 24, 0, 24, 0));
 
                 if (actionBar != null) {
                     contentView.addView(actionBar);
@@ -4495,6 +4706,8 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             resourcesProvider = getResourceProvider();
 
+            final M3Palette pal = M3Palette.resolve(context);
+
             if (actionBar == null) {
                 actionBar = createActionBar(context);
             }
@@ -4507,6 +4720,8 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
             actionBar.setBackButtonDrawable(new BackDrawable(false));
 
             actionBar.setAllowOverlayTitle(false);
+
+            styleActionBarM3(actionBar, pal);
 
             actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
 
@@ -4652,7 +4867,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             chatListView.setClipToPadding(false);
 
-            chatListView.setPadding(0, AndroidUtilities.dp(8) + topInset, 0, AndroidUtilities.dp(16));
+            chatListView.setPadding(0, AndroidUtilities.dp(8) + topInset, 0, AndroidUtilities.dp(24) + getNavBarInset(context));
 
             chatListView.setLayoutManager(new LinearLayoutManager(context));
 
@@ -4670,15 +4885,23 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             emptyView.setText(LocaleController.getString(R.string.NoResult));
 
-            emptyView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+            emptyView.setTextColor(pal.onSurfaceVariant);
 
-            emptyView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+            emptyView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+
+            emptyView.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
 
             emptyView.setGravity(Gravity.CENTER);
 
+            emptyView.setPadding(AndroidUtilities.dp(24), AndroidUtilities.dp(14), AndroidUtilities.dp(24), AndroidUtilities.dp(14));
+
+            emptyView.setBackground(createM3Shape(pal.surfaceContainer, 24, 24, 0));
+
+            emptyView.setElevation(0f);
+
             emptyView.setVisibility(View.GONE);
 
-            contentView.addView(emptyView, LayoutHelper.createFrame(-2, -2, Gravity.CENTER));
+            contentView.addView(emptyView, LayoutHelper.createFrame(-2, -2, Gravity.CENTER, 24, 0, 24, 0));
 
             contentView.addView(actionBar);
 
@@ -4806,7 +5029,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                 if (!items.isEmpty()) {
 
-                    AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+                    org.telegram.ui.ActionBar.AlertDialog.Builder builder = new org.telegram.ui.ActionBar.AlertDialog.Builder(getParentActivity(), resourcesProvider);
 
                     builder.setItems(items.toArray(new CharSequence[0]), (dialog, which) -> {
 
@@ -8308,6 +8531,9 @@ public boolean addRegex(String str) {
 
         private Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
+        private int defaultCircleColor;
+        private int selectedRingColor;
+
         public ColorCircle(Context context, int color, boolean isCustom) {
 
             super(context);
@@ -8318,11 +8544,16 @@ public boolean addRegex(String str) {
 
             setWillNotDraw(false);
 
+            M3Palette pal = M3Palette.resolve(context);
+            this.defaultCircleColor = pal.outline;
+            this.selectedRingColor = pal.primary;
+
             strokePaint.setStyle(Paint.Style.STROKE);
 
-            strokePaint.setStrokeWidth(AndroidUtilities.dp(2));
+            strokePaint.setStrokeWidth(AndroidUtilities.dp(2.5f));
 
-            setBackground(Theme.createSelectorDrawable(Theme.getColor(Theme.key_listSelector), 1));
+            int rippleColor = (pal.onSurface & 0x00FFFFFF) | 0x22000000;
+            setBackground(createM3Ripple(0, rippleColor, 999, 999, 0));
 
         }
 
@@ -8336,7 +8567,7 @@ public boolean addRegex(String str) {
 
             int cy = getHeight() / 2;
 
-            int r = AndroidUtilities.dp(16);
+            int r = AndroidUtilities.dp(15);
 
             if (isCustom) {
 
@@ -8360,9 +8591,7 @@ public boolean addRegex(String str) {
 
             } else if (isDefault) {
 
-                // tr("По умолчанию","Default") — серый кружок: цвет метки не переопределяется
-
-                fillPaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+                fillPaint.setColor(defaultCircleColor);
 
                 canvas.drawCircle(cx, cy, r, fillPaint);
 
@@ -8376,9 +8605,9 @@ public boolean addRegex(String str) {
 
             if (isSelected) {
 
-                strokePaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+                strokePaint.setColor(selectedRingColor);
 
-                canvas.drawCircle(cx, cy, r + AndroidUtilities.dp(3), strokePaint);
+                canvas.drawCircle(cx, cy, r + AndroidUtilities.dp(3.5f), strokePaint);
 
             }
 
@@ -8416,21 +8645,7 @@ public boolean addRegex(String str) {
 
             Theme.createChatResources(context, false);
 
-            // Как и в DeletedMessagesFragment (соседний экран, где верхняя область
-
-            // отрисовывается корректно): actionBar добавляется как дочерний view
-
-            // напрямую в content, а не через addToContainer(true). Раньше actionBar
-
-            // рисовался отдельно от content, поэтому область под ним (высотой
-
-            // actionBar+статус-бар) не перекрывалась ничем — SizeNotifierFrameLayout
-
-            // намеренно не рисует фон обоев под этой зоной (см. isActionBarVisible()/
-
-            // isStatusBarVisible() в оригинале Telegram), рассчитывая, что её закроет
-
-            // сам actionBar. Отсюда был виден чёрный прямоугольник сверху экрана.
+            final M3Palette pal = M3Palette.resolve(context);
 
             actionBar.setAddToContainer(false);
 
@@ -8439,6 +8654,8 @@ public boolean addRegex(String str) {
             actionBar.setBackButtonDrawable(new BackDrawable(false));
 
             actionBar.setAllowOverlayTitle(false);
+
+            styleActionBarM3(actionBar, pal);
 
             actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
 
@@ -8455,6 +8672,7 @@ public boolean addRegex(String str) {
             content.setBackgroundImage(Theme.getCachedWallpaper(), Theme.isWallpaperMotion());
 
             int topInset = ActionBar.getCurrentActionBarHeight() + (actionBar.getOccupyStatusBar() ? AndroidUtilities.statusBarHeight : 0);
+            int bottomInset = AndroidUtilities.dp(24) + getNavBarInset(context);
 
             ScrollView sv = new ScrollView(context);
 
@@ -8462,7 +8680,7 @@ public boolean addRegex(String str) {
 
             sv.setClipToPadding(false);
 
-            sv.setPadding(0, topInset, 0, 0);
+            sv.setPadding(0, topInset, 0, bottomInset);
 
             LinearLayout root = new LinearLayout(context);
 
@@ -8470,43 +8688,35 @@ public boolean addRegex(String str) {
 
             int side = AndroidUtilities.dp(16);
 
-            // Карточку превью НЕ красим сплошным фоном (как остальные card()) —
-
-            // она должна оставаться прозрачной, чтобы сквозь неё было видно те же самые
-
-            // обои, что и на всём экране (content.setBackgroundImage выше), без
-
-            // отдельного слоя более низкого качества. См. buildPreview().
-
             FrameLayout previewCard = new FrameLayout(context);
 
             previewCard.addView(buildPreview(context), LayoutHelper.createFrame(-1, -2));
 
-            root.addView(previewCard, LayoutHelper.createFrame(-1, -2, 0, 0, AndroidUtilities.dp(8), 0, 0));
+            root.addView(previewCard, LayoutHelper.createFrame(-1, -2, 0, 0, AndroidUtilities.dp(8), 0, AndroidUtilities.dp(4)));
 
-            FrameLayout markCard = card(context);
+            FrameLayout markCard = card(context, pal);
 
-            markCard.addView(buildMarkSection(context), LayoutHelper.createFrame(-1, -2));
+            markCard.addView(buildMarkSection(context, pal), LayoutHelper.createFrame(-1, -2));
 
-            root.addView(markCard, LayoutHelper.createFrame(-1, -2, 0, side, AndroidUtilities.dp(4), side, 0));
+            root.addView(markCard, LayoutHelper.createFrame(-1, -2, 0, side, AndroidUtilities.dp(8), side, 0));
 
-            FrameLayout colorCard = card(context);
+            FrameLayout colorCard = card(context, pal);
 
-            colorCard.addView(buildColorSection(context), LayoutHelper.createFrame(-1, -2));
+            colorCard.addView(buildColorSection(context, pal), LayoutHelper.createFrame(-1, -2));
 
-            root.addView(colorCard, LayoutHelper.createFrame(-1, -2, 0, side, AndroidUtilities.dp(4), side, 0));
+            root.addView(colorCard, LayoutHelper.createFrame(-1, -2, 0, side, AndroidUtilities.dp(12), side, 0));
 
-            FrameLayout opCard = card(context);
+            FrameLayout opCard = card(context, pal);
 
-            opCard.addView(buildOpacitySection(context), LayoutHelper.createFrame(-1, -2));
+            opCard.addView(buildOpacitySection(context, pal), LayoutHelper.createFrame(-1, -2));
 
-            root.addView(opCard, LayoutHelper.createFrame(-1, -2, 0, side, AndroidUtilities.dp(4), side, AndroidUtilities.dp(4)));
+            root.addView(opCard, LayoutHelper.createFrame(-1, -2, 0, side, AndroidUtilities.dp(12), side, 0));
 
-            FrameLayout clearCard = card(context);
+            FrameLayout clearCard = new FrameLayout(context);
+            clearCard.setElevation(0f);
+            clearCard.addView(buildClearSection(context, pal), LayoutHelper.createFrame(-1, -2));
 
-            clearCard.addView(buildClearSection(context), LayoutHelper.createFrame(-1, -2));
-
-            root.addView(clearCard, LayoutHelper.createFrame(-1, -2, 0, side, AndroidUtilities.dp(4), side, AndroidUtilities.dp(16)));
+            root.addView(clearCard, LayoutHelper.createFrame(-1, -2, 0, side, AndroidUtilities.dp(12), side, AndroidUtilities.dp(16)));
 
             applyAlphaToPreview();
 
@@ -8522,11 +8732,12 @@ public boolean addRegex(String str) {
 
         }
 
-        private FrameLayout card(Context ctx) {
+        private FrameLayout card(Context ctx, M3Palette pal) {
 
             FrameLayout c = new FrameLayout(ctx);
 
-            c.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+            c.setBackground(createM3Shape(pal.surfaceContainer, 24, 24, 0));
+            c.setElevation(0f);
 
             return c;
 
@@ -8618,25 +8829,25 @@ public boolean addRegex(String str) {
 
         // нажатие — выбор, долгое — сброс). Если и то и другое пусто — значок корзины.
 
-        private View buildMarkSection(Context ctx) {
+        private View buildMarkSection(Context ctx, M3Palette pal) {
 
             LinearLayout sec = new LinearLayout(ctx);
 
             sec.setOrientation(LinearLayout.VERTICAL);
 
-            int pad = AndroidUtilities.dp(12);
+            int pad = AndroidUtilities.dp(16);
 
-            sec.setPadding(pad, pad, pad, AndroidUtilities.dp(6));
+            sec.setPadding(pad, pad, pad, pad);
 
             TextView hdr = new TextView(ctx);
 
             hdr.setText(tr("\u041c\u0435\u0442\u043a\u0430 \u0443\u0434\u0430\u043b\u0451\u043d\u043d\u043e\u0433\u043e", "Deleted mark"));
 
-            hdr.setTextSize(16);
+            hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
 
-            hdr.setTypeface(null, android.graphics.Typeface.BOLD);
+            hdr.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
 
-            hdr.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2));
+            hdr.setTextColor(pal.primary);
 
             sec.addView(hdr);
 
@@ -8646,7 +8857,7 @@ public boolean addRegex(String str) {
 
             row.setGravity(Gravity.CENTER_VERTICAL);
 
-            row.setPadding(0, AndroidUtilities.dp(4), 0, AndroidUtilities.dp(6));
+            row.setPadding(0, AndroidUtilities.dp(10), 0, 0);
 
             EditTextBoldCursor inp = new EditTextBoldCursor(ctx);
 
@@ -8656,15 +8867,15 @@ public boolean addRegex(String str) {
 
             inp.setSingleLine(true);
 
-            inp.setTextSize(17);
+            inp.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
 
-            inp.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+            inp.setTextColor(pal.onSurface);
 
-            inp.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText));
+            inp.setHintTextColor(pal.onSurfaceVariant);
 
-            inp.setBackgroundDrawable(null);
-
-            inp.setLineColors(Theme.getColor(Theme.key_windowBackgroundWhiteInputField), Theme.getColor(Theme.key_windowBackgroundWhiteInputFieldActivated), Theme.getColor(Theme.key_text_RedRegular));
+            inp.setBackground(createM3Shape(pal.surfaceContainerHigh, 12, 12, pal.outlineVariant));
+            inp.setPadding(AndroidUtilities.dp(14), AndroidUtilities.dp(11), AndroidUtilities.dp(14), AndroidUtilities.dp(11));
+            try { inp.setCursorColor(pal.primary); } catch (Throwable ignored) {}
 
             row.addView(inp, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
 
@@ -8699,14 +8910,19 @@ public boolean addRegex(String str) {
             TextView clearBtn = new TextView(ctx);
 
             clearBtn.setText(tr("\u0421\u0431\u0440\u043e\u0441\u0438\u0442\u044c", "Reset"));
+            clearBtn.setAllCaps(false);
 
-            clearBtn.setTextSize(15);
+            clearBtn.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+            clearBtn.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
 
-            clearBtn.setPadding(AndroidUtilities.dp(12), AndroidUtilities.dp(8), AndroidUtilities.dp(12), AndroidUtilities.dp(8));
+            clearBtn.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(10), AndroidUtilities.dp(16), AndroidUtilities.dp(10));
 
-            clearBtn.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText));
+            clearBtn.setTextColor(pal.onSecondaryContainer);
+            int btnRipple = (pal.onSecondaryContainer & 0x00FFFFFF) | 0x26000000;
+            clearBtn.setBackground(createM3Ripple(pal.secondaryContainer, btnRipple, 999, 999, 0));
 
             clearBtn.setOnClickListener(v -> {
+                try { v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); } catch (Throwable ignored) {}
 
                 inp.setText("");
 
@@ -8716,7 +8932,7 @@ public boolean addRegex(String str) {
 
             });
 
-            row.addView(clearBtn, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL, 4, 0, 0, 0));
+            row.addView(clearBtn, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL, 10, 0, 0, 0));
 
             sec.addView(row);
 
@@ -8724,17 +8940,13 @@ public boolean addRegex(String str) {
 
         }
 
-        // Цвет метки: tr("по умолчанию","default") (цвет темы), 5 стандартных и произвольный
-
-        // (ColorPicker). Пишется в del_mark_color (int, 0 = по умолчанию).
-
-        private View buildColorSection(Context ctx) {
+        private View buildColorSection(Context ctx, M3Palette pal) {
 
             LinearLayout sec = new LinearLayout(ctx);
 
             sec.setOrientation(LinearLayout.VERTICAL);
 
-            int pad = AndroidUtilities.dp(12);
+            int pad = AndroidUtilities.dp(16);
 
             sec.setPadding(pad, pad, pad, pad);
 
@@ -8742,11 +8954,11 @@ public boolean addRegex(String str) {
 
             hdr.setText(tr("\u0426\u0432\u0435\u0442 \u043c\u0435\u0442\u043a\u0438", "Mark color"));
 
-            hdr.setTextSize(16);
+            hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
 
-            hdr.setTypeface(null, android.graphics.Typeface.BOLD);
+            hdr.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
 
-            hdr.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2));
+            hdr.setTextColor(pal.primary);
 
             sec.addView(hdr);
 
@@ -8756,7 +8968,7 @@ public boolean addRegex(String str) {
 
             colorsLayout.setGravity(Gravity.CENTER_VERTICAL);
 
-            colorsLayout.setPadding(0, AndroidUtilities.dp(4), 0, 0);
+            colorsLayout.setPadding(0, AndroidUtilities.dp(10), 0, 0);
 
             int[] palette = {0, 0xFFE53935, 0xFF1E88E5, 0xFFFFB300, 0xFF43A047, 0xFF8E24AA};
 
@@ -8768,9 +8980,10 @@ public boolean addRegex(String str) {
 
                 circle.isDefault = isDefault;
 
-                colorsLayout.addView(circle, LayoutHelper.createLinear(40, 40, 0, 0, 8, 0));
+                colorsLayout.addView(circle, LayoutHelper.createLinear(42, 42, 0, 0, 8, 0));
 
                 circle.setOnClickListener(v -> {
+                    try { v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); } catch (Throwable ignored) {}
 
                     Main.cfg.set("del_mark_color", isDefault ? 0 : c);
 
@@ -8786,9 +8999,10 @@ public boolean addRegex(String str) {
 
             customCircleView = custom;
 
-            colorsLayout.addView(custom, LayoutHelper.createLinear(40, 40, 0, 0, 8, 0));
+            colorsLayout.addView(custom, LayoutHelper.createLinear(42, 42, 0, 0, 8, 0));
 
             custom.setOnClickListener(v -> {
+                try { v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); } catch (Throwable ignored) {}
 
                 int current = Main.cfg.i("del_mark_custom_color", 0);
 
@@ -8892,7 +9106,9 @@ public boolean addRegex(String str) {
 
                 });
 
-                showDialog(b.create());
+                org.telegram.ui.ActionBar.AlertDialog dlg = b.create();
+                showDialog(dlg);
+                styleAlertDialogButtonsM3(dlg, M3Palette.resolve(c), false);
 
             } catch (Exception e) {
 
@@ -8938,13 +9154,13 @@ public boolean addRegex(String str) {
 
         // Прозрачность: переключатель + слайдер 10–100%.
 
-        private View buildOpacitySection(Context ctx) {
+        private View buildOpacitySection(Context ctx, M3Palette pal) {
 
             LinearLayout sec = new LinearLayout(ctx);
 
             sec.setOrientation(LinearLayout.VERTICAL);
 
-            int pad = AndroidUtilities.dp(12);
+            int pad = AndroidUtilities.dp(16);
 
             sec.setPadding(pad, pad, pad, pad);
 
@@ -8958,19 +9174,21 @@ public boolean addRegex(String str) {
 
             hdr.setText(tr("\u041f\u0440\u043e\u0437\u0440\u0430\u0447\u043d\u043e\u0441\u0442\u044c", "Opacity"));
 
-            hdr.setTextSize(16);
+            hdr.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
 
-            hdr.setTypeface(null, android.graphics.Typeface.BOLD);
+            hdr.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
 
-            hdr.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText2));
+            hdr.setTextColor(pal.primary);
 
             headerRow.addView(hdr, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
 
             alphaValue = new TextView(ctx);
 
-            alphaValue.setTextSize(15);
-
-            alphaValue.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText));
+            alphaValue.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            alphaValue.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
+            alphaValue.setTextColor(pal.onPrimaryContainer);
+            alphaValue.setBackground(createM3Shape(pal.primaryContainer, 999, 999, 0));
+            alphaValue.setPadding(AndroidUtilities.dp(10), AndroidUtilities.dp(4), AndroidUtilities.dp(10), AndroidUtilities.dp(4));
 
             headerRow.addView(alphaValue);
 
@@ -8979,26 +9197,35 @@ public boolean addRegex(String str) {
             opacitySwitch = new android.widget.Switch(ctx);
 
             opacitySwitch.setChecked(Main.cfg.b("del_show_opacity", true));
+            try {
+                if (Build.VERSION.SDK_INT >= 23) {
+                    int[][] states = new int[][] { new int[] { android.R.attr.state_checked }, new int[] {} };
+                    opacitySwitch.setThumbTintList(new ColorStateList(states, new int[] { pal.onPrimary, pal.outline }));
+                    opacitySwitch.setTrackTintList(new ColorStateList(states, new int[] { pal.primary, pal.surfaceContainerHighest }));
+                }
+            } catch (Throwable ignored) {}
 
             LinearLayout switchRow = new LinearLayout(ctx);
 
             switchRow.setOrientation(LinearLayout.HORIZONTAL);
 
             switchRow.setGravity(Gravity.CENTER_VERTICAL);
+            switchRow.setPadding(0, AndroidUtilities.dp(10), 0, AndroidUtilities.dp(6));
 
             TextView swLabel = new TextView(ctx);
 
             swLabel.setText(tr("\u041f\u043e\u043b\u0443\u043f\u0440\u043e\u0437\u0440\u0430\u0447\u043d\u044b\u0435 \u0443\u0434\u0430\u043b\u0451\u043d\u043a\u0438", "Semi-transparent deleted"));
 
-            swLabel.setTextSize(16);
+            swLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
 
-            swLabel.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+            swLabel.setTextColor(pal.onSurface);
 
             switchRow.addView(swLabel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
 
             switchRow.addView(opacitySwitch);
 
             opacitySwitch.setOnCheckedChangeListener((btn, checked) -> {
+                try { btn.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); } catch (Throwable ignored) {}
 
                 Main.cfg.set("del_show_opacity", checked);
 
@@ -9029,6 +9256,13 @@ public boolean addRegex(String str) {
             alphaSlider.setProgress(Math.max(0, Math.min(90, level - 10)));
 
             alphaSlider.setEnabled(Main.cfg.b("del_show_opacity", true));
+            try {
+                if (Build.VERSION.SDK_INT >= 21) {
+                    alphaSlider.setProgressTintList(ColorStateList.valueOf(pal.primary));
+                    alphaSlider.setThumbTintList(ColorStateList.valueOf(pal.primary));
+                    alphaSlider.setProgressBackgroundTintList(ColorStateList.valueOf(pal.surfaceContainerHighest));
+                }
+            } catch (Throwable ignored) {}
 
             alphaSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
 
@@ -9067,22 +9301,23 @@ public boolean addRegex(String str) {
             sliderRow.setOrientation(LinearLayout.HORIZONTAL);
 
             sliderRow.setGravity(Gravity.CENTER_VERTICAL);
+            sliderRow.setPadding(0, AndroidUtilities.dp(4), 0, 0);
 
             TextView lo = new TextView(ctx);
 
             lo.setText("10%");
 
-            lo.setTextSize(13);
+            lo.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
 
-            lo.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+            lo.setTextColor(pal.onSurfaceVariant);
 
             TextView hi = new TextView(ctx);
 
             hi.setText("100%");
 
-            hi.setTextSize(13);
+            hi.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
 
-            hi.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+            hi.setTextColor(pal.onSurfaceVariant);
 
             sliderRow.addView(lo);
 
@@ -9096,30 +9331,34 @@ public boolean addRegex(String str) {
 
         }
 
-        private LinearLayout buildClearSection(final Context ctx) {
+        private LinearLayout buildClearSection(final Context ctx, final M3Palette pal) {
             LinearLayout sec = new LinearLayout(ctx);
             sec.setOrientation(LinearLayout.VERTICAL);
-            int padH = AndroidUtilities.dp(16);
-            int padV = AndroidUtilities.dp(12);
+            int padH = AndroidUtilities.dp(18);
+            int padV = AndroidUtilities.dp(16);
             sec.setPadding(padH, padV, padH, padV);
+            int errRipple = (pal.onErrorContainer & 0x00FFFFFF) | 0x26000000;
+            sec.setBackground(createM3Ripple(pal.errorContainer, errRipple, 24, 24, 0));
+            sec.setElevation(0f);
 
             TextView title = new TextView(ctx);
             title.setText(tr("Очистить базу удалённых", "Clear deleted database"));
-            title.setTextSize(16);
+            title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
             title.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
-            title.setTextColor(Theme.getColor(Theme.key_text_RedBold));
+            title.setTextColor(pal.onErrorContainer);
             sec.addView(title);
 
             TextView sub = new TextView(ctx);
             sub.setText(tr("Сбросить базу сохранённых удалённых сообщений и устранить ложные срабатывания", "Reset saved deleted messages database and fix false positives"));
-            sub.setTextSize(13);
-            sub.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
+            sub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            sub.setTextColor((pal.onErrorContainer & 0x00FFFFFF) | 0xCC000000);
             sub.setPadding(0, AndroidUtilities.dp(4), 0, 0);
             sec.addView(sub);
 
             sec.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    try { v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); } catch (Throwable ignored) {}
                     org.telegram.ui.ActionBar.AlertDialog.Builder builder = new org.telegram.ui.ActionBar.AlertDialog.Builder(getParentActivity());
                     builder.setTitle(tr("Очистка базы", "Clear database"));
                     builder.setMessage(tr("Вы уверены, что хотите полностью очистить базу сохранённых удалённых сообщений? Все текущие метки будут сброшены.", "Are you sure you want to completely clear the saved deleted messages database? All current marks will be reset."));
@@ -9130,7 +9369,9 @@ public boolean addRegex(String str) {
                         });
                     });
                     builder.setNegativeButton(tr("Отмена", "Cancel"), null);
-                    showDialog(builder.create());
+                    org.telegram.ui.ActionBar.AlertDialog dlg = builder.create();
+                    showDialog(dlg);
+                    styleAlertDialogButtonsM3(dlg, pal, true);
                 }
             });
 
@@ -9996,7 +10237,9 @@ try {
 
                 builder.setNegativeButton("Отмена", (dialog, which) -> dialog.dismiss());
 
-                chatActivity.showDialog(builder.create());
+                org.telegram.ui.ActionBar.AlertDialog dlg = builder.create();
+                chatActivity.showDialog(dlg);
+                Main.styleAlertDialogButtonsM3(dlg, M3Palette.resolve(context), true);
 
             } catch (Exception e2) {
 
@@ -10024,7 +10267,9 @@ try {
                     } catch (Exception ignored) {}
                 });
                 builder.setNegativeButton("Отмена", (dialog, which) -> dialog.dismiss());
-                chatActivity.showDialog(builder.create());
+                org.telegram.ui.ActionBar.AlertDialog dlg = builder.create();
+                chatActivity.showDialog(dlg);
+                Main.styleAlertDialogButtonsM3(dlg, M3Palette.resolve(context), true);
             } catch (Exception e) {
                 Main.err("purgeAll3d", e);
             }
@@ -10163,7 +10408,9 @@ try {
         private static void showShadowbanDialog(Context context, final long userId) {
             if (context == null) return;
             try {
-                AlertDialog.Builder builder = new AlertDialog.Builder(context);
+                final M3Palette pal = M3Palette.resolve(context);
+                int ripple = (pal.onSurface & 0x00FFFFFF) | 0x1F000000;
+                org.telegram.ui.ActionBar.AlertDialog.Builder builder = new org.telegram.ui.ActionBar.AlertDialog.Builder(context);
                 builder.setTitle(tr("Теневой бан","Shadowban"));
 
                 LinearLayout layout = new LinearLayout(context);
@@ -10175,39 +10422,44 @@ try {
 
                 org.telegram.ui.Cells.TextCheckCell checkDialog = new org.telegram.ui.Cells.TextCheckCell(context);
                 checkDialog.setTextAndCheck(tr("Скрыть диалог","Hide dialog"), hideDialog[0], false);
+                checkDialog.setBackground(Main.createM3Ripple(pal.surfaceContainerHigh, ripple, 18, 6, 0));
                 checkDialog.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
+                        try { v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); } catch (Throwable ignored) {}
                         hideDialog[0] = !hideDialog[0];
                         ((org.telegram.ui.Cells.TextCheckCell) v).setChecked(hideDialog[0]);
                     }
                 });
-                layout.addView(checkDialog);
+                LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(-1, -2);
+                lp1.bottomMargin = AndroidUtilities.dp(3);
+                layout.addView(checkDialog, lp1);
 
                 org.telegram.ui.Cells.TextCheckCell checkGroups = new org.telegram.ui.Cells.TextCheckCell(context);
                 checkGroups.setTextAndCheck(tr("Скрыть сообщения в группах","Hide in groups"), hideInGroups[0], false);
+                checkGroups.setBackground(Main.createM3Ripple(pal.surfaceContainerHigh, ripple, 6, 18, 0));
                 checkGroups.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
+                        try { v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); } catch (Throwable ignored) {}
                         hideInGroups[0] = !hideInGroups[0];
                         ((org.telegram.ui.Cells.TextCheckCell) v).setChecked(hideInGroups[0]);
                     }
                 });
-                layout.addView(checkGroups);
+                layout.addView(checkGroups, new LinearLayout.LayoutParams(-1, -2));
 
                 builder.setView(layout);
-                builder.setPositiveButton(tr("Забанить","Ban"), new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface d, int which) {
-                        ShadowbanStore.add(userId, hideDialog[0], hideInGroups[0]);
-                        BaseFragment frag = LaunchActivity.getLastFragment();
-                        if (frag != null) {
-                            BulletinFactory.of(frag).createSuccessBulletin(tr("Добавлен в теневой бан","Added to shadowban")).show();
-                        }
+                builder.setPositiveButton(tr("Забанить","Ban"), (d, which) -> {
+                    ShadowbanStore.add(userId, hideDialog[0], hideInGroups[0]);
+                    BaseFragment frag = LaunchActivity.getLastFragment();
+                    if (frag != null) {
+                        BulletinFactory.of(frag).createSuccessBulletin(tr("Добавлен в теневой бан","Added to shadowban")).show();
                     }
                 });
-                builder.setNegativeButton("Отмена", null);
-                builder.show();
+                builder.setNegativeButton(tr("Отмена", "Cancel"), null);
+                org.telegram.ui.ActionBar.AlertDialog dlg = builder.create();
+                dlg.show();
+                Main.styleAlertDialogButtonsM3(dlg, pal, true);
             } catch (Throwable t) {
                 Main.err("showShadowbanDlg", new Exception(t));
             }
@@ -14321,267 +14573,121 @@ private void go() throws Exception {
         }
 
         static void lambda$showEditHistory$7(List list, SimpleDateFormat simpleDateFormat) {
-
-            Activity parentActivity;
-
-            int i;
-
-            ScrollView scrollView;
-
-            String str;
-
-            String str2;
-
             try {
-
-                ChatActivity lastFragment = (ChatActivity) LaunchActivity.getLastFragment();
-
-                if ((lastFragment instanceof ChatActivity) && (parentActivity = lastFragment.getParentActivity()) != null) {
-
-                    int dp = AndroidUtilities.dp(4.0f);
-
-                    int dp2 = AndroidUtilities.dp(8.0f);
-
-                    int dp3 = AndroidUtilities.dp(12.0f);
-
-                    int dp4 = AndroidUtilities.dp(16.0f);
-
-                    boolean isCurrentThemeDark = Theme.isCurrentThemeDark();
-
-                    int i2 = isCurrentThemeDark ? -14803410 : -1;
-
-                    int i3 = isCurrentThemeDark ? -13948099 : -1509911;
-
-                    int i4 = isCurrentThemeDark ? -13815216 : -1838339;
-
-                    int i5 = isCurrentThemeDark ? -2039584 : -14606047;
-
-                    int i6 = isCurrentThemeDark ? -7829334 : -9079435;
-
-                    int i7 = isCurrentThemeDark ? -4473891 : -15374912;
-
-                    int i8 = isCurrentThemeDark ? -14342856 : -657931;
-
-                    LinearLayout linearLayout = new LinearLayout(parentActivity);
-
-                    linearLayout.setOrientation(1);
-
-                    linearLayout.setBackgroundColor(i2);
-
-                    TextView textView = new TextView(parentActivity);
-
-                    textView.setText("Edit history  ·  " + list.size() + " versions");
-
-                    textView.setTextSize(1, 16.0f);
-
-                    textView.setTypeface(null, 1);
-
-                    textView.setTextColor(i7);
-
-                    textView.setGravity(17);
-
-                    textView.setPadding(dp4, dp4, dp4, dp3);
-
-                    textView.setBackgroundColor(i8);
-
-                    linearLayout.addView(textView, new LinearLayout.LayoutParams(-1, -2));
-
-                    View view = new View(parentActivity);
-
-                    view.setBackgroundColor(isCurrentThemeDark ? -13421739 : -2039584);
-
-                    linearLayout.addView(view, new LinearLayout.LayoutParams(-1, 1));
-
-                    ScrollView scrollView2 = new ScrollView(parentActivity);
-
-                    scrollView2.setFillViewport(true);
-
-                    LinearLayout linearLayout2 = new LinearLayout(parentActivity);
-
-                    linearLayout2.setOrientation(1);
-
-                    linearLayout2.setPadding(dp3, dp2, dp3, dp4);
-
-                    int i9 = 0;
-
-                    while (i9 < list.size()) {
-
-                        VaultDb.EditItem editItem = (VaultDb.EditItem) list.get(i9);
-
-                        boolean z = editItem.ver == 0;
-
-                        LinearLayout linearLayout3 = new LinearLayout(parentActivity);
-
-                        int i10 = i3;
-
-                        linearLayout3.setOrientation(1);
-
-                        GradientDrawable gradientDrawable = new GradientDrawable();
-
-                        int i11 = i4;
-
-                        gradientDrawable.setCornerRadius(AndroidUtilities.dp(18.0f));
-
-                        gradientDrawable.setColor(z ? i11 : i10);
-
-                        linearLayout3.setBackground(gradientDrawable);
-
-                        linearLayout3.setPadding(dp4, dp3, dp4, dp3);
-
-                        int i12 = dp3;
-
-                        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(-1, -2);
-
-                        layoutParams.bottomMargin = dp2;
-
-                        TextView textView2 = new TextView(parentActivity);
-
-                        String str3 = z ? "✉  Original" : "✏  v" + editItem.ver;
-
-                        int i13 = dp2;
-
-                        LinearLayout linearLayout4 = linearLayout;
-
-                        if (editItem.ts > 0) {
-
-                            i = dp4;
-
-                            scrollView = scrollView2;
-
-                            str = simpleDateFormat.format(new Date(editItem.ts));
-
-                        } else {
-
-                            i = dp4;
-
-                            scrollView = scrollView2;
-
-                            str = "";
-
-                        }
-
-                        if (!str.isEmpty()) {
-
-                            str3 = str3 + "  ·  " + str;
-
-                        }
-
-                        textView2.setText(str3);
-
-                        textView2.setTextSize(1, 12.0f);
-
-                        textView2.setTextColor(i6);
-
-                        textView2.setTypeface(null, 1);
-
-                        textView2.setPadding(0, 0, 0, dp);
-
-                        linearLayout3.addView(textView2, new LinearLayout.LayoutParams(-1, -2));
-
-                        TextView textView3 = new TextView(parentActivity);
-
-                        if (editItem.text != null && !editItem.text.isEmpty()) {
-
-                            str2 = editItem.text;
-
-                            textView3.setText(str2);
-
-                            textView3.setTextSize(1, 15.0f);
-
-                            textView3.setTextColor(i5);
-
-                            textView3.setLineSpacing(0.0f, 1.15f);
-
-                            linearLayout3.addView(textView3, new LinearLayout.LayoutParams(-1, -2));
-
-                            linearLayout2.addView(linearLayout3, layoutParams);
-
-                            i9++;
-
-                            dp4 = i;
-
-                            dp2 = i13;
-
-                            i3 = i10;
-
-                            dp3 = i12;
-
-                            i4 = i11;
-
-                            linearLayout = linearLayout4;
-
-                            scrollView2 = scrollView;
-
-                        }
-
-                        str2 = "[no text]";
-
-                        textView3.setText(str2);
-
-                        textView3.setTextSize(1, 15.0f);
-
-                        textView3.setTextColor(i5);
-
-                        textView3.setLineSpacing(0.0f, 1.15f);
-
-                        linearLayout3.addView(textView3, new LinearLayout.LayoutParams(-1, -2));
-
-                        linearLayout2.addView(linearLayout3, layoutParams);
-
-                        i9++;
-
-                        dp4 = i;
-
-                        dp2 = i13;
-
-                        i3 = i10;
-
-                        dp3 = i12;
-
-                        i4 = i11;
-
-                        linearLayout = linearLayout4;
-
-                        scrollView2 = scrollView;
-
+                BaseFragment lastFrag = LaunchActivity.getLastFragment();
+                Activity parentActivity = lastFrag != null ? lastFrag.getParentActivity() : null;
+                if (parentActivity == null) return;
+
+                M3Palette pal = M3Palette.resolve(parentActivity);
+                int dp4 = AndroidUtilities.dp(4.0f);
+                int dp8 = AndroidUtilities.dp(8.0f);
+                int dp12 = AndroidUtilities.dp(12.0f);
+                int dp16 = AndroidUtilities.dp(16.0f);
+                int dp20 = AndroidUtilities.dp(20.0f);
+
+                LinearLayout rootSheet = new LinearLayout(parentActivity);
+                rootSheet.setOrientation(LinearLayout.VERTICAL);
+                rootSheet.setBackground(Main.createM3Shape(pal.surface, 28, 0, 0));
+
+                // M3 drag handle
+                View handle = new View(parentActivity);
+                handle.setBackground(Main.createM3Shape(pal.outlineVariant, 999, 999, 0));
+                LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(AndroidUtilities.dp(36), AndroidUtilities.dp(4));
+                handleLp.gravity = Gravity.CENTER_HORIZONTAL;
+                handleLp.topMargin = dp12;
+                handleLp.bottomMargin = dp8;
+                rootSheet.addView(handle, handleLp);
+
+                // Seamless M3 header with title + version count capsule
+                LinearLayout headerRow = new LinearLayout(parentActivity);
+                headerRow.setOrientation(LinearLayout.HORIZONTAL);
+                headerRow.setGravity(Gravity.CENTER_VERTICAL);
+                headerRow.setPadding(dp20, dp8, dp20, dp12);
+
+                TextView titleView = new TextView(parentActivity);
+                titleView.setText(Main.tr("История изменений", "Edit history"));
+                titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 19.0f);
+                titleView.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
+                titleView.setTextColor(pal.onSurface);
+                headerRow.addView(titleView, new LinearLayout.LayoutParams(0, -2, 1.0f));
+
+                TextView countBadge = new TextView(parentActivity);
+                countBadge.setText(String.valueOf(list.size()));
+                countBadge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.0f);
+                countBadge.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
+                countBadge.setTextColor(pal.onPrimaryContainer);
+                countBadge.setBackground(Main.createM3Shape(pal.primaryContainer, 999, 999, 0));
+                countBadge.setPadding(dp12, dp4, dp12, dp4);
+                headerRow.addView(countBadge, new LinearLayout.LayoutParams(-2, -2));
+
+                rootSheet.addView(headerRow, new LinearLayout.LayoutParams(-1, -2));
+
+                ScrollView scrollView = new ScrollView(parentActivity);
+                scrollView.setFillViewport(true);
+                scrollView.setClipToPadding(false);
+
+                LinearLayout listLayout = new LinearLayout(parentActivity);
+                listLayout.setOrientation(LinearLayout.VERTICAL);
+                listLayout.setPadding(dp16, dp4, dp16, AndroidUtilities.dp(24) + Main.getNavBarInset(parentActivity));
+
+                for (int i9 = 0; i9 < list.size(); i9++) {
+                    VaultDb.EditItem editItem = (VaultDb.EditItem) list.get(i9);
+                    boolean isOrig = editItem.ver == 0;
+
+                    LinearLayout card = new LinearLayout(parentActivity);
+                    card.setOrientation(LinearLayout.VERTICAL);
+                    card.setBackground(Main.createM3Shape(isOrig ? pal.primaryContainer : pal.surfaceContainer, 20, 20, 0));
+                    card.setElevation(0f);
+                    card.setPadding(dp16, dp12, dp16, dp12);
+
+                    LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2);
+                    cardLp.bottomMargin = dp8;
+
+                    String metaText = isOrig ? Main.tr("Оригинал", "Original") : ("v" + editItem.ver);
+                    if (editItem.ts > 0) {
+                        metaText = metaText + "  ·  " + simpleDateFormat.format(new Date(editItem.ts));
                     }
 
-                    LinearLayout linearLayout5 = linearLayout;
+                    TextView metaTv = new TextView(parentActivity);
+                    metaTv.setText(metaText);
+                    metaTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.0f);
+                    metaTv.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
+                    metaTv.setTextColor(isOrig ? pal.onPrimaryContainer : pal.onSurfaceVariant);
+                    metaTv.setPadding(0, 0, 0, dp4);
+                    card.addView(metaTv, new LinearLayout.LayoutParams(-1, -2));
 
-                    ScrollView scrollView3 = scrollView2;
+                    TextView bodyTv = new TextView(parentActivity);
+                    String bodyStr = (editItem.text != null && !editItem.text.isEmpty()) ? editItem.text : "[no text]";
+                    bodyTv.setText(bodyStr);
+                    bodyTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.0f);
+                    bodyTv.setTextColor(isOrig ? pal.onPrimaryContainer : pal.onSurface);
+                    bodyTv.setLineSpacing(0.0f, 1.18f);
+                    card.addView(bodyTv, new LinearLayout.LayoutParams(-1, -2));
 
-                    scrollView3.addView(linearLayout2, new FrameLayout.LayoutParams(-1, -2));
-
-                    linearLayout5.addView(scrollView3, new LinearLayout.LayoutParams(-1, 0, 1.0f));
-
-                    try {
-
-                        Class<?> cls = Class.forName("org.telegram.ui.ActionBar.BottomSheet$Builder");
-
-                        Object newInstance = cls.getConstructor(Context.class).newInstance(parentActivity);
-
-                        cls.getMethod("setCustomView", View.class).invoke(newInstance, linearLayout5);
-
-                        Object invoke = cls.getMethod("create", new Class[0]).invoke(newInstance, new Object[0]);
-
-                        linearLayout5.setMinimumHeight(Math.min((int) (AndroidUtilities.displaySize.y * 0.65f), AndroidUtilities.dp(400.0f)));
-
-                        invoke.getClass().getMethod("show", new Class[0]).invoke(invoke, new Object[0]);
-
-                    } catch (Exception e) {
-
-                        new AlertDialog.Builder(parentActivity).setTitle("Edit history").setView(linearLayout5).setPositiveButton("OK", (DialogInterface.OnClickListener) null).show();
-
-                    }
-
+                    listLayout.addView(card, cardLp);
                 }
 
+                scrollView.addView(listLayout, new FrameLayout.LayoutParams(-1, -2));
+                rootSheet.addView(scrollView, new LinearLayout.LayoutParams(-1, 0, 1.0f));
+
+                try {
+                    Class<?> cls = Class.forName("org.telegram.ui.ActionBar.BottomSheet$Builder");
+                    Object newInstance = cls.getConstructor(Context.class).newInstance(parentActivity);
+                    cls.getMethod("setCustomView", View.class).invoke(newInstance, rootSheet);
+                    Object sheet = cls.getMethod("create", new Class[0]).invoke(newInstance, new Object[0]);
+                    rootSheet.setMinimumHeight(Math.min((int) (AndroidUtilities.displaySize.y * 0.65f), AndroidUtilities.dp(400.0f)));
+                    sheet.getClass().getMethod("show", new Class[0]).invoke(sheet, new Object[0]);
+                } catch (Exception e) {
+                    org.telegram.ui.ActionBar.AlertDialog.Builder fallback = new org.telegram.ui.ActionBar.AlertDialog.Builder(parentActivity);
+                    fallback.setView(rootSheet);
+                    fallback.setPositiveButton("OK", null);
+                    org.telegram.ui.ActionBar.AlertDialog dlg = fallback.create();
+                    dlg.show();
+                    Main.styleAlertDialogButtonsM3(dlg, pal, false);
+                }
             } catch (Exception e2) {
-
                 Main.err("editHistory", e2);
-
             }
-
         }
 
         private void hkOutgoingParams() {

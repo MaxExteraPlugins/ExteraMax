@@ -59,7 +59,7 @@ __id__ = "ExteraMax"
 __name__ = "ExteraMax"
 __description__ = "[EN]: Updated version of the «re:extera» plugin («ghost» mode, spy features, message filters, and much more).\n\n[RU]: Обновленная версия плагина «re:extera» (режим «призрака», функции шпиона, фильтры сообщений и многое другое)."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.5.62"
+__version__ = "1.6.0"
 __icon__ = "MaxExteraPluginsStickers/30"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.8.1"
@@ -72,6 +72,137 @@ PREFS_NAME = "exteramax_prefs"
 PRESENCE_KEY = "presence_data"
 PREMIUM_CACHE_KEY = "premium_cache"
 FLAG_DELETED = 1 << 16
+
+# ==================== Material Design 3 (M3 / Material You) ====================
+
+def _m3_s32(c):
+    c = int(c) & 0xFFFFFFFF
+    return c - 0x100000000 if c >= 0x80000000 else c
+
+def _m3_alpha(c, alpha_byte):
+    return _m3_s32((int(c) & 0x00FFFFFF) | ((int(alpha_byte) & 0xFF) << 24))
+
+def _m3_blend(c1, c2, ratio):
+    inv = 1.0 - float(ratio)
+    r = int((((int(c1) >> 16) & 0xFF) * inv) + (((int(c2) >> 16) & 0xFF) * ratio))
+    g = int((((int(c1) >> 8) & 0xFF) * inv) + (((int(c2) >> 8) & 0xFF) * ratio))
+    b = int(((int(c1) & 0xFF) * inv) + ((int(c2) & 0xFF) * ratio))
+    r = max(0, min(255, r))
+    g = max(0, min(255, g))
+    b = max(0, min(255, b))
+    return _m3_s32(0xFF000000 | (r << 16) | (g << 8) | b)
+
+def _m3_sys_color(ctx, name, fallback):
+    try:
+        from android.os import Build
+        if ctx is not None and int(Build.VERSION.SDK_INT) >= 31:
+            res_id = int(ctx.getResources().getIdentifier(name, "color", "android"))
+            if res_id != 0:
+                return _m3_s32(ctx.getColor(res_id))
+    except Exception:
+        pass
+    return _m3_s32(fallback)
+
+def _m3_palette(ctx=None):
+    is_dark = False
+    try:
+        is_dark = bool(Theme.isCurrentThemeDark())
+    except Exception:
+        pass
+    if is_dark:
+        n900 = _m3_sys_color(ctx, "system_neutral1_900", 0xFF191C20)
+        n800 = _m3_sys_color(ctx, "system_neutral1_800", 0xFF2E3135)
+        n1000 = _m3_sys_color(ctx, "system_neutral1_1000", 0xFF0C0E12)
+        n100 = _m3_sys_color(ctx, "system_neutral1_100", 0xFFE2E2E9)
+        nv200 = _m3_sys_color(ctx, "system_neutral2_200", 0xFFC4C6D0)
+        nv400 = _m3_sys_color(ctx, "system_neutral2_400", 0xFF8E9099)
+        nv700 = _m3_sys_color(ctx, "system_neutral2_700", 0xFF44474F)
+        return {
+            "dark": True,
+            "surface": _m3_blend(n900, n1000, 0.55),
+            "surfaceContainerLow": _m3_blend(n900, n1000, 0.25),
+            "surfaceContainer": n900,
+            "surfaceContainerHigh": _m3_blend(n900, n800, 0.45),
+            "surfaceContainerHighest": _m3_blend(n900, n800, 0.85),
+            "primary": _m3_sys_color(ctx, "system_accent1_200", 0xFFB0C6FF),
+            "onPrimary": _m3_sys_color(ctx, "system_accent1_800", 0xFF002D6E),
+            "primaryContainer": _m3_sys_color(ctx, "system_accent1_700", 0xFF28437F),
+            "onPrimaryContainer": _m3_sys_color(ctx, "system_accent1_100", 0xFFD9E2FF),
+            "secondaryContainer": _m3_sys_color(ctx, "system_accent2_700", 0xFF3E4759),
+            "onSecondaryContainer": _m3_sys_color(ctx, "system_accent2_100", 0xFFDAE2F9),
+            "onSurface": n100,
+            "onSurfaceVariant": nv200,
+            "outline": nv400,
+            "outlineVariant": nv700,
+            "error": _m3_s32(0xFFFFB4AB),
+            "errorContainer": _m3_s32(0xFF93000A),
+            "onErrorContainer": _m3_s32(0xFFFFDAD6),
+        }
+    n10 = _m3_sys_color(ctx, "system_neutral1_10", 0xFFFBFBFF)
+    n50 = _m3_sys_color(ctx, "system_neutral1_50", 0xFFF0F1F8)
+    n100 = _m3_sys_color(ctx, "system_neutral1_100", 0xFFE3E5EE)
+    n900 = _m3_sys_color(ctx, "system_neutral1_900", 0xFF1A1B20)
+    nv700 = _m3_sys_color(ctx, "system_neutral2_700", 0xFF45464F)
+    nv500 = _m3_sys_color(ctx, "system_neutral2_500", 0xFF757780)
+    nv200 = _m3_sys_color(ctx, "system_neutral2_200", 0xFFC5C6D0)
+    return {
+        "dark": False,
+        "surface": _m3_blend(n10, n50, 0.25),
+        "surfaceContainerLow": _m3_blend(n10, n50, 0.55),
+        "surfaceContainer": n50,
+        "surfaceContainerHigh": _m3_blend(n50, n100, 0.50),
+        "surfaceContainerHighest": n100,
+        "primary": _m3_sys_color(ctx, "system_accent1_600", 0xFF3E5AA9),
+        "onPrimary": _m3_s32(0xFFFDFDFF),
+        "primaryContainer": _m3_sys_color(ctx, "system_accent1_100", 0xFFD9E2FF),
+        "onPrimaryContainer": _m3_sys_color(ctx, "system_accent1_900", 0xFF001945),
+        "secondaryContainer": _m3_sys_color(ctx, "system_accent2_100", 0xFFDAE2F9),
+        "onSecondaryContainer": _m3_sys_color(ctx, "system_accent2_900", 0xFF131C2B),
+        "onSurface": n900,
+        "onSurfaceVariant": nv700,
+        "outline": nv500,
+        "outlineVariant": nv200,
+        "error": _m3_s32(0xFFBA1A1A),
+        "errorContainer": _m3_s32(0xFFFFDAD6),
+        "onErrorContainer": _m3_s32(0xFF410002),
+    }
+
+def _m3_shape(bg_color, top_r_dp, bot_r_dp, stroke_color=0, stroke_dp=1):
+    from android.graphics.drawable import GradientDrawable
+    tr = float(AndroidUtilities.dp(float(top_r_dp)))
+    br = float(AndroidUtilities.dp(float(bot_r_dp)))
+    g = GradientDrawable()
+    g.setColor(_m3_s32(bg_color))
+    g.setCornerRadii(jarray(jfloat)([tr, tr, tr, tr, br, br, br, br]))
+    if stroke_color:
+        g.setStroke(AndroidUtilities.dp(float(stroke_dp)), _m3_s32(stroke_color))
+    return g
+
+def _m3_ripple(bg_color, ripple_color, top_r_dp, bot_r_dp, stroke_color=0):
+    try:
+        from android.graphics.drawable import RippleDrawable
+        from android.content.res import ColorStateList
+        content = _m3_shape(bg_color, top_r_dp, bot_r_dp, stroke_color)
+        mask = _m3_shape(0xFFFFFFFF, top_r_dp, bot_r_dp, 0)
+        return RippleDrawable(ColorStateList.valueOf(_m3_s32(ripple_color)), content, mask)
+    except Exception:
+        return _m3_shape(bg_color, top_r_dp, bot_r_dp, stroke_color)
+
+def _m3_nav_inset(ctx=None):
+    try:
+        h = int(AndroidUtilities.navigationBarHeight)
+        if h > 0:
+            return h
+    except Exception:
+        pass
+    if ctx is not None:
+        try:
+            rid = int(ctx.getResources().getIdentifier("navigation_bar_height", "dimen", "android"))
+            if rid > 0:
+                return int(ctx.getResources().getDimensionPixelSize(rid))
+        except Exception:
+            pass
+    return 0
 
 READ_REQS = frozenset(["TL_messages_readHistory", "TL_messages_readEncryptedHistory",
              "TL_messages_readDiscussion", "TL_messages_readMessageContents",
@@ -3403,11 +3534,13 @@ class AuthorChannelHelper:
             from org.telegram.ui.ActionBar import Theme
 
             dp = AndroidUtilities.dp
+            pal = _m3_palette(act)
 
             layout = LinearLayout(act)
             layout.setOrientation(LinearLayout.VERTICAL)
             layout.setGravity(Gravity.CENTER_HORIZONTAL)
-            layout.setPadding(dp(24), dp(20), dp(24), dp(10))
+            layout.setPadding(dp(24), dp(22), dp(24), dp(14))
+            layout.setBackground(_m3_shape(pal["surfaceContainerLow"], 28, 28, 0))
 
             sticker_drawable = None
             if self.icon_sticker:
@@ -3432,7 +3565,7 @@ class AuthorChannelHelper:
                 tt.setText(title_text)
                 tt.setTextSize(19.0)
                 tt.setTypeface(AndroidUtilities.bold())
-                tt.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
+                tt.setTextColor(pal["onSurface"])
                 tt.setGravity(Gravity.CENTER_HORIZONTAL)
                 lp_t = LinearLayout.LayoutParams(-1, -2)
                 lp_t.bottomMargin = dp(8)
@@ -3441,8 +3574,8 @@ class AuthorChannelHelper:
             if message_text:
                 mt = TextView(act)
                 mt.setText(message_text)
-                mt.setTextSize(15.0)
-                mt.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
+                mt.setTextSize(14.5)
+                mt.setTextColor(pal["onSurfaceVariant"])
                 mt.setLineSpacing(float(dp(3)), 1.0)
                 mt.setGravity(Gravity.CENTER_HORIZONTAL)
                 lp_m = LinearLayout.LayoutParams(-1, -2)
@@ -8279,21 +8412,24 @@ class MaxReExteraPlugin(BasePlugin):
         threading.Thread(target=_bg, daemon=True).start()
 
     def _make_pw_field(self, act):
+        dp = AndroidUtilities.dp
+        pal = _m3_palette(act)
         et = EditTextBoldCursor(act)
         et.setHint(L.g("del_backup_pw_hint"))
         et.setSingleLine(True)
-        et.setTextSize(16)
+        et.setTextSize(15.5)
         et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        et.setPadding(dp(14), dp(12), dp(14), dp(12))
+        et.setBackground(_m3_shape(pal["surfaceContainerHigh"], 12, 12, pal["outlineVariant"]))
         try:
-            et.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
-            et.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint))
-            et.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText))
+            et.setTextColor(pal["onSurface"])
+            et.setHintTextColor(pal["onSurfaceVariant"])
+            et.setCursorColor(pal["primary"])
         except Exception:
             pass
         wrap = LinearLayout(act)
         wrap.setOrientation(LinearLayout.VERTICAL)
-        dp = AndroidUtilities.dp
-        wrap.setPadding(dp(20), dp(8), dp(20), dp(4))
+        wrap.setPadding(dp(20), dp(10), dp(20), dp(6))
         wrap.addView(et)
         return et, wrap
 
@@ -9393,23 +9529,25 @@ class MaxReExteraPlugin(BasePlugin):
                 act = frag.getParentActivity()
                 d = AlertDialogBuilder(act)
                 d.set_title(L.g("add_pattern"))
+                pal = _m3_palette(act)
+                dp = AndroidUtilities.dp
                 inp = EditTextBoldCursor(act)
                 inp.setHint("regex")
                 inp.setInputType(InputType.TYPE_CLASS_TEXT)
                 inp.setSingleLine(True)
-                inp.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText))
-                inp.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText))
-                inp.setBackgroundDrawable(None)
-                inp.setLineColors(
-                    Theme.getColor(Theme.key_windowBackgroundWhiteInputField),
-                    Theme.getColor(Theme.key_windowBackgroundWhiteInputFieldActivated),
-                    Theme.getColor(Theme.key_text_RedRegular),
-                )
+                inp.setTextSize(15.5)
+                inp.setTextColor(pal["onSurface"])
+                inp.setHintTextColor(pal["onSurfaceVariant"])
+                inp.setPadding(dp(14), dp(12), dp(14), dp(12))
+                inp.setBackground(_m3_shape(pal["surfaceContainerHigh"], 12, 12, pal["outlineVariant"]))
+                try:
+                    inp.setCursorColor(pal["primary"])
+                except Exception:
+                    pass
                 _wrap = JLinearLayout(act)
                 _wrap.setOrientation(JLinearLayout.VERTICAL)
-                _side = AndroidUtilities.dp(24)
-                _bottom = AndroidUtilities.dp(8)
-                _wrap.setPadding(_side, _side, _side, _bottom)
+                _side = dp(20)
+                _wrap.setPadding(_side, dp(12), _side, dp(8))
                 _wrap.addView(inp, JLinearLayout.LayoutParams(-1, -2))
                 d.set_view(_wrap)
                 def _on_add(dlg, w):
@@ -9596,11 +9734,19 @@ class MaxReExteraPlugin(BasePlugin):
                     r, g, b = colorsys.hsv_to_rgb(h, s_, v)
                     return s32(0xFF000000 | (int(round(r * 255)) << 16) | (int(round(g * 255)) << 8) | int(round(b * 255)))
 
-                accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText)
-                text_c = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText)
-                muted = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText)
-                dlg_bg = Theme.getColor(Theme.key_dialogBackground)
-                card_c = with_alpha(muted, 0x1A)
+                pal = _m3_palette(act)
+                accent = pal["primary"]
+                text_c = pal["onSurface"]
+                muted = pal["onSurfaceVariant"]
+                dlg_bg = pal["surface"]
+                card_c = pal["surfaceContainer"]
+                card_hi = pal["surfaceContainerHigh"]
+                outline_v = pal["outlineVariant"]
+                on_pri = pal["onPrimary"]
+                pri_cont = pal["primaryContainer"]
+                on_pri_cont = pal["onPrimaryContainer"]
+                sec_cont = pal["secondaryContainer"]
+                on_sec_cont = pal["onSecondaryContainer"]
 
                 prefs = plugin._prefs()
                 PRESETS = [0, -0x1ac6cb, -0xe1771b, -0x4d00, -0xbc5fb9, -0x71db56]
@@ -9656,8 +9802,8 @@ class MaxReExteraPlugin(BasePlugin):
                     return p_
 
                 def section(title):
-                    t = tv(title.upper(), 12, muted, True)
-                    t.setLetterSpacing(0.04)
+                    t = tv(title, 13, accent, True)
+                    t.setLetterSpacing(0.02)
                     t.setPadding(dp(4), 0, 0, 0)
                     return t
 
@@ -9720,16 +9866,20 @@ class MaxReExteraPlugin(BasePlugin):
                     return area, set_frac, set_thumb, track
 
                 def make_toggle(init, on_toggle):
-                    W, H, T, M = dp(46), dp(28), dp(22), dp(3)
+                    W, H, T, M = dp(52), dp(32), dp(24), dp(4)
                     box = _FL(act)
                     track = View(act)
                     box.addView(track, _FL.LayoutParams(W, H))
                     thumb = View(act)
-                    thumb.setBackgroundDrawable(rounded(-1, T / 2.0))
                     box.addView(thumb, _FL.LayoutParams(T, T, Gravity.CENTER_VERTICAL))
                     S = {"on": bool(init)}
                     def paint(anim):
-                        track.setBackgroundDrawable(rounded(accent if S["on"] else with_alpha(muted, 0x66), H / 2.0))
+                        if S["on"]:
+                            track.setBackground(_m3_shape(accent, 999, 999, 0))
+                            thumb.setBackground(_m3_shape(on_pri, 999, 999, 0))
+                        else:
+                            track.setBackground(_m3_shape(pal["surfaceContainerHighest"], 999, 999, pal["outline"]))
+                            thumb.setBackground(_m3_shape(pal["outline"], 999, 999, 0))
                         tx = float(W - T - M if S["on"] else M)
                         if anim:
                             thumb.animate().translationX(tx).setDuration(160).start()
@@ -9737,6 +9887,10 @@ class MaxReExteraPlugin(BasePlugin):
                             thumb.setTranslationX(tx)
                     class _Click(dynamic_proxy(View.OnClickListener)):
                         def onClick(self, v):
+                            try:
+                                v.performHapticFeedback(3)
+                            except Exception:
+                                pass
                             S["on"] = not S["on"]
                             paint(True)
                             on_toggle(S["on"])
@@ -9869,16 +10023,17 @@ class MaxReExteraPlugin(BasePlugin):
                         _go()
 
                 # ---------- метка ----------
-                root.addView(section(L.g("del_mark_title")), lp(-1, -2, 0, 14, 0, 6))
+                root.addView(section(L.g("del_mark_title")), lp(-1, -2, 0, 14, 0, 8))
                 seg = JLinearLayout(act)
                 seg.setOrientation(JLinearLayout.HORIZONTAL)
-                seg.setBackgroundDrawable(rounded(card_c, 10))
-                seg.setPadding(dp(3), dp(3), dp(3), dp(3))
+                seg.setBackground(_m3_shape(card_c, 999, 999, 0))
+                seg.setPadding(dp(4), dp(4), dp(4), dp(4))
                 seg_btns = []
                 def mk_seg(text, is_icon):
                     b = tv(text, 14, text_c, True)
+                    b.setAllCaps(False)
                     b.setGravity(Gravity.CENTER)
-                    b.setPadding(0, dp(9), 0, dp(9))
+                    b.setPadding(0, dp(10), 0, dp(10))
                     seg.addView(b, JLinearLayout.LayoutParams(0, -2, 1.0))
                     seg_btns.append((b, is_icon))
                 mk_seg(L.g("del_mark_icon"), True)
@@ -9892,24 +10047,29 @@ class MaxReExteraPlugin(BasePlugin):
                 edit.setTextSize(15)
                 edit.setTextColor(s32(text_c))
                 edit.setHintTextColor(s32(muted))
-                edit.setPadding(dp(12), dp(10), dp(12), dp(10))
-                edit.setBackgroundDrawable(rounded(card_c, 10))
+                edit.setPadding(dp(14), dp(12), dp(14), dp(12))
+                edit.setBackground(_m3_shape(card_hi, 12, 12, outline_v))
                 try:
                     edit.setCursorColor(s32(accent))
                 except Exception:
                     pass
-                root.addView(edit, lp(-1, -2, 0, 8, 0, 0))
+                root.addView(edit, lp(-1, -2, 0, 10, 0, 0))
 
                 def sync_seg():
                     for b, is_icon in seg_btns:
                         on = (st["icon"] == is_icon)
-                        b.setBackgroundDrawable(rounded(accent, 8) if on else rounded(0, 8))
-                        b.setTextColor(s32(-1 if on else text_c))
+                        rip = with_alpha(on_pri_cont if on else text_c, 0x26)
+                        b.setBackground(_m3_ripple(pri_cont if on else 0, rip, 999, 999, 0))
+                        b.setTextColor(s32(on_pri_cont if on else text_c))
                     edit.setVisibility(View.GONE if st["icon"] else View.VISIBLE)
 
                 def make_seg_click(is_icon):
                     class _SegClick(dynamic_proxy(View.OnClickListener)):
                         def onClick(self, v):
+                            try:
+                                v.performHapticFeedback(3)
+                            except Exception:
+                                pass
                             st["icon"] = is_icon
                             sync_seg()
                             commit()
@@ -9928,11 +10088,11 @@ class MaxReExteraPlugin(BasePlugin):
                 edit.addTextChangedListener(_TW())
 
                 # ---------- цвет ----------
-                root.addView(section(L.g("del_mark_color_title")), lp(-1, -2, 0, 16, 0, 6))
+                root.addView(section(L.g("del_mark_color_title")), lp(-1, -2, 0, 16, 0, 8))
                 ccard = JLinearLayout(act)
                 ccard.setOrientation(JLinearLayout.VERTICAL)
-                ccard.setBackgroundDrawable(rounded(card_c, 12))
-                ccard.setPadding(dp(8), dp(8), dp(8), dp(12))
+                ccard.setBackground(_m3_shape(card_c, 24, 24, 0))
+                ccard.setPadding(dp(12), dp(12), dp(12), dp(16))
                 crow = JLinearLayout(act)
                 crow.setOrientation(JLinearLayout.HORIZONTAL)
                 crow.setGravity(Gravity.CENTER_VERTICAL)
@@ -9992,20 +10152,21 @@ class MaxReExteraPlugin(BasePlugin):
                     ring.setOnClickListener(make_col_click(col))
 
                 # ---------- прозрачность ----------
-                root.addView(section(L.g("del_opacity_title")), lp(-1, -2, 0, 16, 0, 6))
+                root.addView(section(L.g("del_opacity_title")), lp(-1, -2, 0, 16, 0, 8))
                 ocard = JLinearLayout(act)
                 ocard.setOrientation(JLinearLayout.VERTICAL)
-                ocard.setBackgroundDrawable(rounded(card_c, 12))
-                ocard.setPadding(dp(14), dp(12), dp(14), dp(10))
+                ocard.setBackground(_m3_shape(card_c, 24, 24, 0))
+                ocard.setPadding(dp(16), dp(14), dp(16), dp(14))
                 orow = JLinearLayout(act)
                 orow.setOrientation(JLinearLayout.HORIZONTAL)
                 orow.setGravity(Gravity.CENTER_VERTICAL)
                 otitle = tv(L.g("transparent_del"), 15, text_c)
                 otitle.setSingleLine(True)
                 orow.addView(otitle, JLinearLayout.LayoutParams(0, -2, 1.0))
-                val_tv = tv("", 14, accent, True)
-                val_tv.setMinWidth(dp(44))
-                val_tv.setGravity(Gravity.END)
+                val_tv = tv("", 13, on_pri_cont, True)
+                val_tv.setBackground(_m3_shape(pri_cont, 999, 999, 0))
+                val_tv.setPadding(dp(10), dp(4), dp(10), dp(4))
+                val_tv.setGravity(Gravity.CENTER)
                 orow.addView(val_tv, lp(-2, -2, 8, 0, 12, 0))
                 def on_toggle(v):
                     st["op_on"] = bool(v)
@@ -10050,17 +10211,29 @@ class MaxReExteraPlugin(BasePlugin):
                 foot = JLinearLayout(act)
                 foot.setOrientation(JLinearLayout.HORIZONTAL)
                 foot.setGravity(Gravity.CENTER_VERTICAL)
-                foot.setPadding(dp(16), dp(4), dp(16), dp(12))
-                reset = tv(L.g("del_reset"), 14, muted, True)
-                reset.setPadding(dp(8), dp(10), dp(8), dp(10))
-                foot.addView(reset, JLinearLayout.LayoutParams(0, -2, 1.0))
-                done = tv(L.g("done"), 14, accent, True)
-                done.setPadding(dp(14), dp(10), dp(14), dp(10))
+                foot.setPadding(dp(20), dp(10), dp(20), dp(16) + _m3_nav_inset(act))
+                reset = tv(L.g("del_reset"), 14, on_sec_cont, True)
+                reset.setAllCaps(False)
+                reset.setGravity(Gravity.CENTER)
+                reset.setPadding(dp(18), dp(12), dp(18), dp(12))
+                reset.setBackground(_m3_ripple(sec_cont, with_alpha(on_sec_cont, 0x26), 999, 999, 0))
+                foot.addView(reset, lp(-2, -2, 0, 0, 10, 0))
+                spacer = View(act)
+                foot.addView(spacer, JLinearLayout.LayoutParams(0, 1, 1.0))
+                done = tv(L.g("done"), 14, on_pri, True)
+                done.setAllCaps(False)
+                done.setGravity(Gravity.CENTER)
+                done.setPadding(dp(24), dp(12), dp(24), dp(12))
+                done.setBackground(_m3_ripple(accent, with_alpha(on_pri, 0x33), 999, 999, 0))
                 foot.addView(done, lp(-2, -2))
                 container.addView(foot, lp(-1, -2))
 
                 class _ResetL(dynamic_proxy(View.OnClickListener)):
                     def onClick(self, v):
+                        try:
+                            v.performHapticFeedback(3)
+                        except Exception:
+                            pass
                         st["icon"] = True
                         st["label"] = ""
                         st["color"] = 0
@@ -10076,6 +10249,10 @@ class MaxReExteraPlugin(BasePlugin):
                 reset.setOnClickListener(_ResetL())
                 class _DoneL(dynamic_proxy(View.OnClickListener)):
                     def onClick(self, v):
+                        try:
+                            v.performHapticFeedback(3)
+                        except Exception:
+                            pass
                         dlg.dismiss()
                 done.setOnClickListener(_DoneL())
 
@@ -10161,11 +10338,12 @@ class MaxReExteraPlugin(BasePlugin):
                 from android.view.animation import PathInterpolator
                 from android.widget import FrameLayout as _FL
                 dp = AndroidUtilities.dp
-                accent = Theme.getColor(Theme.key_windowBackgroundWhiteBlueText)
-                muted = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText)
-                bg = Theme.getColor(Theme.key_dialogBackground)
-                rest_col = (muted & 0x00FFFFFF) | 0x40000000
-                dot_rest = (muted & 0x00FFFFFF) | 0xAA000000
+                pal = _m3_palette(act)
+                accent = pal["primary"]
+                muted = pal["onSurfaceVariant"]
+                bg = pal["surfaceContainer"]
+                rest_col = pal["surfaceContainerHighest"]
+                dot_rest = pal["outline"]
                 n = len(_FOLDER_LABELS)
                 start_idx = _folder_limit_index(plugin._prefs())
 
@@ -10201,25 +10379,35 @@ class MaxReExteraPlugin(BasePlugin):
 
                 wrap = JLinearLayout(act)
                 wrap.setOrientation(JLinearLayout.VERTICAL)
-                wrap.setPadding(dp(16), dp(4), dp(16), dp(4))
+                wrap.setGravity(Gravity.CENTER_HORIZONTAL)
+                wrap.setPadding(dp(16), dp(8), dp(16), dp(8))
 
                 value_tv = TextView(act)
-                value_tv.setTextSize(34)
+                value_tv.setTextSize(28)
                 value_tv.setTypeface(AndroidUtilities.bold())
-                value_tv.setTextColor(accent)
+                value_tv.setTextColor(pal["onPrimaryContainer"])
                 value_tv.setGravity(Gravity.CENTER)
-                wrap.addView(value_tv, JLinearLayout.LayoutParams(-1, -2))
+                value_tv.setBackground(_m3_shape(pal["primaryContainer"], 999, 999, 0))
+                value_tv.setPadding(dp(24), dp(8), dp(24), dp(8))
+                lp_val = JLinearLayout.LayoutParams(-2, -2)
+                lp_val.gravity = Gravity.CENTER_HORIZONTAL
+                lp_val.bottomMargin = dp(8)
+                wrap.addView(value_tv, lp_val)
 
                 sub_tv = TextView(act)
                 sub_tv.setText(L.g("cache_limit_sub"))
                 sub_tv.setTextSize(13)
                 sub_tv.setTextColor(muted)
                 sub_tv.setGravity(Gravity.CENTER)
-                sub_tv.setPadding(0, dp(2), 0, dp(10))
+                sub_tv.setPadding(0, dp(2), 0, dp(12))
                 wrap.addView(sub_tv, JLinearLayout.LayoutParams(-1, -2))
 
+                slider_card = _FL(act)
+                slider_card.setBackground(_m3_shape(pal["surfaceContainer"], 20, 20, 0))
+                slider_card.setPadding(dp(4), dp(8), dp(4), dp(8))
                 area = _FL(act)
-                wrap.addView(area, JLinearLayout.LayoutParams(-1, dp(76)))
+                slider_card.addView(area, _FL.LayoutParams(-1, dp(76)))
+                wrap.addView(slider_card, JLinearLayout.LayoutParams(-1, -2))
 
                 TRACK_H, THUMB_W, THUMB_H, GAP, DOT = dp(10), dp(4), dp(30), dp(6), dp(4)
                 PAD = dp(16)
