@@ -77,7 +77,7 @@ import androidx.core.content.FileProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
-import com.exteragram.messenger.utils.ui.TextPaint;
+import android.text.TextPaint;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -914,9 +914,9 @@ public class Main {
         }
     }
 
-    public static final String VERSION = "1.2.57";
+    public static final String VERSION = "1.2.58";
 
-    public static final int VERSION_CODE = 177;
+    public static final int VERSION_CODE = 178;
 
     private static final Set<Long> realPremiumUsers = ConcurrentHashMap.newKeySet();
     private static final Set<Long> fakedPremiumUsers = ConcurrentHashMap.newKeySet();
@@ -9541,6 +9541,7 @@ public boolean addRegex(String str) {
         private static Field fW;
 
         private static Field fTp;
+        private static Field fPmReadDateExpirePeriod;
 
         private XC_MethodHook.Unhook sendReqHook;
 
@@ -10863,6 +10864,12 @@ private void go() throws Exception {
             } catch (Exception e) {
                 fTp = null;
             }
+            try {
+                fPmReadDateExpirePeriod = MessagesController.class.getDeclaredField("pmReadDateExpirePeriod");
+                fPmReadDateExpirePeriod.setAccessible(true);
+            } catch (Exception e) {
+                fPmReadDateExpirePeriod = null;
+            }
         }
 
         public static float delOp() {
@@ -11001,7 +11008,12 @@ private void go() throws Exception {
 
             cachedUseIcon = useIcon;
 
-            TextPaint textPaint = Theme.chat_timePaint;
+            TextPaint textPaint = null;
+            if (fTp != null) {
+                try {
+                    textPaint = (TextPaint) fTp.get(null);
+                } catch (Throwable ignored) {}
+            }
 
             if (textPaint == null) return;
 
@@ -12904,9 +12916,6 @@ private void go() throws Exception {
                         paint = (TextPaint) fTp.get(null);
                     } catch (Throwable ignored) {}
                 }
-                if (paint == null) {
-                    paint = Theme.chat_timePaint;
-                }
                 if (paint == null) return;
 
                 SpannableStringBuilder prefix = buildDeletedPrefix(cell, paint);
@@ -13147,9 +13156,14 @@ private void go() throws Exception {
                                             } catch (Throwable ignored) {}
                                         }
                                         MessagesController mc = ca.getMessagesController();
-                                        if (mc != null && mc.pmReadDateExpirePeriod < 1000000000) {
-                                            origExpirePeriod = Integer.valueOf(mc.pmReadDateExpirePeriod);
-                                            mc.pmReadDateExpirePeriod = Integer.MAX_VALUE;
+                                        if (mc != null && fPmReadDateExpirePeriod != null) {
+                                            try {
+                                                int curExp = fPmReadDateExpirePeriod.getInt(mc);
+                                                if (curExp < 1000000000) {
+                                                    origExpirePeriod = Integer.valueOf(curExp);
+                                                    fPmReadDateExpirePeriod.setInt(mc, Integer.MAX_VALUE);
+                                                }
+                                            } catch (Throwable ignored) {}
                                         }
                                     }
                                     if (!Main.cfg.b("bypass_noforward", false)) return;
@@ -13189,7 +13203,11 @@ private void go() throws Exception {
                                         }
                                         MessagesController mc = caRef.getMessagesController();
                                         if (mc != null && origExpirePeriod != null) {
-                                            mc.pmReadDateExpirePeriod = origExpirePeriod.intValue();
+                                            if (fPmReadDateExpirePeriod != null) {
+                                                try {
+                                                    fPmReadDateExpirePeriod.setInt(mc, origExpirePeriod.intValue());
+                                                } catch (Throwable ignored) {}
+                                            }
                                             origExpirePeriod = null;
                                         }
 

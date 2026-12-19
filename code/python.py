@@ -59,7 +59,7 @@ __id__ = "ExteraMax"
 __name__ = "ExteraMax"
 __description__ = "[EN]: Updated version of the «re:extera» plugin («ghost» mode, spy features, message filters, and much more).\n\n[RU]: Обновленная версия плагина «re:extera» (режим «призрака», функции шпиона, фильтры сообщений и многое другое)."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.6.0"
+__version__ = "1.6.2"
 __icon__ = "MaxExteraPluginsStickers/30"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.8.1"
@@ -4341,9 +4341,6 @@ class MaxReExteraPlugin(BasePlugin):
         if self._unhooks:
             return
         self._stop_event = threading.Event()
-        if not self._gs("fake_premium", False):
-            self._snapshot_real_premium_accounts()
-        self._sync_request_hooks()
         if self._gs("drawer_ghost_btn", True):
             self._register_ghost_drawer_btn()
         _t_init = threading.Thread(target=self._heavy_init, daemon=True, name="MAX-init")
@@ -4448,6 +4445,8 @@ class MaxReExteraPlugin(BasePlugin):
         self._sync_settings_entry()
         self._load_filters()
         self._load_presence()
+        if not self._gs("fake_premium", False):
+            self._snapshot_real_premium_accounts()
         self._sync_request_hooks()
         self._load_read_whitelist()
         self._load_fp()
