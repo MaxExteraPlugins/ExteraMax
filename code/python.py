@@ -59,7 +59,7 @@ __id__ = "ExteraMax"
 __name__ = "ExteraMax"
 __description__ = "[EN]: Updated version of the «re:extera» plugin («ghost» mode, spy features, message filters, and much more).\n\n[RU]: Обновленная версия плагина «re:extera» (режим «призрака», функции шпиона, фильтры сообщений и многое другое)."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.6.2"
+__version__ = "1.6.11"
 __icon__ = "MaxExteraPluginsStickers/30"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.8.1"
@@ -4925,7 +4925,6 @@ class MaxReExteraPlugin(BasePlugin):
                 REQUEST_CODE = 48271
                 def _setup_result_hook():
                     try:
-                        Activity = jclass("android.app.Activity")
                         class ResultHook(MethodHook):
                             def before_hooked_method(self_hook, param):
                                 try:
@@ -4945,16 +4944,15 @@ class MaxReExteraPlugin(BasePlugin):
                                     except Exception:
                                         pass
                                     real_path = plugin._resolve_uri_to_path(uri)
+                                    editor = plugin._prefs().edit()
                                     if real_path and os.path.isdir(real_path):
-                                        plugin._prefs().edit().putString("custom_attach_dir", real_path).apply()
+                                        editor.putString("custom_attach_dir", real_path).remove("custom_attach_uri").apply()
                                         _ensure_nomedia(real_path)
-                                        run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("folder_set")))
-                                        plugin._refresh_attach_folder_label()
                                     else:
                                         uri_str = str(uri.toString())
-                                        plugin._prefs().edit().putString("custom_attach_uri", uri_str).apply()
-                                        run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("folder_set")))
-                                        plugin._refresh_attach_folder_label()
+                                        editor.putString("custom_attach_uri", uri_str).remove("custom_attach_dir").apply()
+                                    run_on_ui_thread(lambda: BulletinHelper.show_info(L.g("folder_set")))
+                                    plugin._refresh_attach_folder_label()
                                     try:
                                         if hasattr(self_hook, '_unhook_ref') and self_hook._unhook_ref:
                                             plugin.unhook_method(self_hook._unhook_ref)
@@ -4963,14 +4961,19 @@ class MaxReExteraPlugin(BasePlugin):
                                 except Exception:
                                     pass
                         hook_inst = ResultHook()
-                        for mm in Activity.getClass().getDeclaredMethods():
-                            if str(mm.getName()) == "onActivityResult" and len(mm.getParameterTypes()) == 3:
-                                mm.setAccessible(True)
-                                u = plugin.hook_method(mm, hook_inst)
-                                if u:
-                                    hook_inst._unhook_ref = u
-                                    plugin._unhooks.append(u)
-                                break
+                        cls = activity.getClass()
+                        hooked = False
+                        while cls is not None and not hooked:
+                            for mm in cls.getDeclaredMethods():
+                                if str(mm.getName()) == "onActivityResult" and len(mm.getParameterTypes()) == 3:
+                                    mm.setAccessible(True)
+                                    u = plugin.hook_method(mm, hook_inst)
+                                    if u:
+                                        hook_inst._unhook_ref = u
+                                        plugin._unhooks.append(u)
+                                        hooked = True
+                                    break
+                            cls = cls.getSuperclass()
                     except Exception:
                         pass
                 _setup_result_hook()
@@ -4981,35 +4984,40 @@ class MaxReExteraPlugin(BasePlugin):
 
     def _resolve_uri_to_path(self, uri):
         try:
-            uri_str = str(uri.toString())
-            if "primary" in uri_str:
-                from android.os import Environment
-                root = str(Environment.getExternalStorageDirectory().getAbsolutePath())
-                parts = uri_str.split("primary%3A")
-                if len(parts) > 1:
-                    rel = parts[1].replace("%2F", "/").replace("%20", " ")
-                    path = os.path.join(root, rel)
-                    if os.path.isdir(path):
-                        return path
+            def _writable_dir(p):
+                if not p or not os.path.isdir(p):
+                    return False
+                try:
+                    return os.access(p, os.W_OK)
+                except Exception:
+                    return True
             try:
                 from android.provider import DocumentsContract
                 doc_id = str(DocumentsContract.getTreeDocumentId(uri))
                 if ":" in doc_id:
-                    split = doc_id.split(":")
+                    split = doc_id.split(":", 1)
                     storage_type = split[0]
                     rel_path = split[1] if len(split) > 1 else ""
                     if storage_type == "primary":
                         from android.os import Environment
                         root = str(Environment.getExternalStorageDirectory().getAbsolutePath())
                         path = os.path.join(root, rel_path)
-                        if os.path.isdir(path):
+                        if _writable_dir(path):
                             return path
                     else:
                         path = os.path.join("/storage", storage_type, rel_path)
-                        if os.path.isdir(path):
+                        if _writable_dir(path):
                             return path
             except Exception:
                 pass
+            uri_str = urllib.parse.unquote(str(uri.toString()))
+            if "primary:" in uri_str:
+                from android.os import Environment
+                root = str(Environment.getExternalStorageDirectory().getAbsolutePath())
+                rel = uri_str.split("primary:", 1)[1].lstrip("/")
+                path = os.path.join(root, rel)
+                if _writable_dir(path):
+                    return path
         except Exception:
             pass
         return None
@@ -5067,14 +5075,19 @@ class MaxReExteraPlugin(BasePlugin):
                             except Exception:
                                 pass
                     hook_inst = ResultHook()
-                    for mm in Activity.getClass().getDeclaredMethods():
-                        if str(mm.getName()) == "onActivityResult" and len(mm.getParameterTypes()) == 3:
-                            mm.setAccessible(True)
-                            u = self.hook_method(mm, hook_inst)
-                            if u:
-                                hook_inst._unhook_ref = u
-                                self._unhooks.append(u)
-                            break
+                    cls = activity.getClass()
+                    hooked = False
+                    while cls is not None and not hooked:
+                        for mm in cls.getDeclaredMethods():
+                            if str(mm.getName()) == "onActivityResult" and len(mm.getParameterTypes()) == 3:
+                                mm.setAccessible(True)
+                                u = self.hook_method(mm, hook_inst)
+                                if u:
+                                    hook_inst._unhook_ref = u
+                                    self._unhooks.append(u)
+                                    hooked = True
+                                break
+                        cls = cls.getSuperclass()
                 except Exception:
                     pass
             _setup_result_hook()
@@ -11077,6 +11090,11 @@ class MaxReExteraPlugin(BasePlugin):
                 new_lang = _lang_codes[int(new_index)]
                 ApplicationLoader.applicationContext.getSharedPreferences(PREFS_NAME, 0).edit().putString(L._prefs_key, new_lang).apply()
                 L._lang_cache = [None, 0]
+                if plugin.dex and plugin.dex.loaded:
+                    try:
+                        plugin.dex.call("pyFlushConfig")
+                    except Exception:
+                        pass
                 plugin.set_setting("plugin_lang", int(new_index), reload_settings=True)
             except Exception:
                 pass

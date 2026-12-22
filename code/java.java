@@ -914,9 +914,9 @@ public class Main {
         }
     }
 
-    public static final String VERSION = "1.2.58";
+    public static final String VERSION = "1.2.67";
 
-    public static final int VERSION_CODE = 178;
+    public static final int VERSION_CODE = 187;
 
     private static final Set<Long> realPremiumUsers = ConcurrentHashMap.newKeySet();
     private static final Set<Long> fakedPremiumUsers = ConcurrentHashMap.newKeySet();
@@ -1078,7 +1078,12 @@ public class Main {
             hm = new HookManager();
 
             if (!cfg.b("fake_premium", false)) {
-                snapshotRealPremiumUsers();
+                runBg(new Runnable() {
+                    @Override
+                    public void run() {
+                        snapshotRealPremiumUsers();
+                    }
+                });
             }
 
             hm.init();
@@ -1751,6 +1756,20 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         try {
 
+            if (cfg != null) {
+
+                String prefLang = cfg.prefs().getString("max_lang", "auto");
+
+                if ("ru".equals(prefLang)) return true;
+
+                if (prefLang != null && !prefLang.isEmpty() && !"auto".equals(prefLang)) return false;
+
+            }
+
+        } catch (Exception ignore) {}
+
+        try {
+
             if (LocaleController.getInstance() != null && LocaleController.getInstance().getCurrentLocaleInfo() != null) {
 
                 String shortName = LocaleController.getInstance().getCurrentLocaleInfo().shortName;
@@ -1974,33 +1993,65 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
     public static class DeletedIconSpan extends ColoredImageSpan {
         private final Drawable iconDrawable;
         private final int customColor;
+        private int lastColor = 0;
+        private boolean hasLastColor = false;
+
+        private static Drawable copyDrawable(Drawable d) {
+            if (d == null) return null;
+            try {
+                Drawable.ConstantState cs = d.getConstantState();
+                if (cs != null) {
+                    return cs.newDrawable().mutate();
+                }
+            } catch (Throwable ignored) {}
+            try {
+                return d.mutate();
+            } catch (Throwable ignored) {}
+            return d;
+        }
 
         public DeletedIconSpan(Drawable drawable, int color) {
-            super(drawable);
-            this.iconDrawable = drawable;
+            super(copyDrawable(drawable));
+            this.iconDrawable = this.drawable != null ? this.drawable : copyDrawable(drawable);
             this.customColor = color;
+            this.recolorDrawable = false;
         }
 
         @Override
         public void draw(Canvas canvas, CharSequence text, int start, int end, float x, int top, int y, int bottom, Paint paint) {
-            if (this.iconDrawable == null) {
+            Drawable d = this.iconDrawable;
+            if (d == null) {
                 return;
             }
-            if (this.customColor != 0) {
-                int count = canvas.saveLayer(x - 4.0f, (float) top - 4.0f, x + 100.0f, (float) bottom + 4.0f, null);
-                this.recolorDrawable = false;
-                try {
-                    this.iconDrawable.setColorFilter(new PorterDuffColorFilter(0xFFFFFFFF, PorterDuff.Mode.SRC_IN));
-                    this.iconDrawable.setAlpha(255);
-                } catch (Throwable ignored) {}
-                super.draw(canvas, text, start, end, x, top, y, bottom, paint);
-                int brightColor = (this.customColor & 0x00FFFFFF) | 0xFF000000;
-                canvas.drawColor(brightColor, PorterDuff.Mode.SRC_IN);
-                canvas.restoreToCount(count);
-            } else {
-                this.recolorDrawable = true;
-                super.draw(canvas, text, start, end, x, top, y, bottom, paint);
+            int size = d.getBounds().width();
+            if (size <= 0) {
+                size = Math.max(AndroidUtilities.dp(12), Math.round(paint != null ? paint.getTextSize() : AndroidUtilities.dp(13)));
+                d.setBounds(0, 0, size, size);
             }
+            int lineHeight = bottom - top;
+            int transY = top + (lineHeight - size) / 2;
+
+            int baseColor = (this.customColor != 0)
+                    ? ((this.customColor & 0x00FFFFFF) | 0xFF000000)
+                    : (paint != null ? paint.getColor() : 0xFFFFFFFF);
+            int targetColor = (baseColor & 0x00FFFFFF) | 0xFF000000;
+            int targetAlpha = paint != null ? paint.getAlpha() : 255;
+
+            if (!this.hasLastColor || this.lastColor != targetColor) {
+                this.lastColor = targetColor;
+                this.hasLastColor = true;
+                try {
+                    d.setColorFilter(new PorterDuffColorFilter(targetColor, PorterDuff.Mode.SRC_IN));
+                } catch (Throwable ignored) {}
+            }
+            try {
+                d.setAlpha(targetAlpha);
+            } catch (Throwable ignored) {}
+
+            canvas.save();
+            canvas.translate(x + this.translateX, transY + this.translateY);
+            d.draw(canvas);
+            canvas.restore();
         }
     }
 
@@ -2475,7 +2526,8 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
     }
 
     private static void snapshotRealPremiumUsers() {
-        for (int i = 0; i < 16; i++) {
+        int maxAcc = Math.min(4, UserConfig.MAX_ACCOUNT_COUNT);
+        for (int i = 0; i < maxAcc; i++) {
             try {
                 UserConfig uc = UserConfig.getInstance(i);
                 if (uc != null && uc.isClientActivated()) {
@@ -3355,6 +3407,256 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
             });
         } catch (Throwable t) {
             err("openDeletedMessages", new Exception(t));
+        }
+    }
+
+    public static void openEditedMessages(final ChatActivity chatActivity) {
+        if (chatActivity == null || db == null) return;
+        try {
+            final long j = chatActivity.getDialogId();
+            if (j == 0) return;
+            AndroidUtilities.runOnUIThread(() -> {
+                try {
+                    EditedMessagesFragment fragment = EditedMessagesFragment.newInstance(j);
+                    boolean presented = chatActivity.presentFragment(fragment);
+                    if (!presented) {
+                        BaseFragment last = LaunchActivity.getLastFragment();
+                        if (last != null && last != chatActivity) {
+                            last.presentFragment(fragment);
+                        }
+                    }
+                } catch (Throwable t) {
+                    err("openEditedMessages_ui", new Exception(t));
+                }
+            });
+        } catch (Throwable t) {
+            err("openEditedMessages", new Exception(t));
+        }
+    }
+
+    public static class EditedSummary {
+        public final long did;
+        public final int mid;
+        public final int count;
+        public final long lastDate;
+        public final TLRPC.Message lastMsg;
+        public final String prevText;
+
+        public EditedSummary(long did, int mid, int count, long lastDate, TLRPC.Message lastMsg, String prevText) {
+            this.did = did;
+            this.mid = mid;
+            this.count = count;
+            this.lastDate = lastDate;
+            this.lastMsg = lastMsg;
+            this.prevText = prevText != null ? prevText : "";
+        }
+    }
+
+    public static class EditedMessagesFragment extends BaseFragment {
+        private long did;
+        private TLRPC.User currentUser;
+        private TLRPC.Chat currentChat;
+        private SizeNotifierFrameLayout contentView;
+        private RecyclerListView chatListView;
+        private TextView emptyView;
+        private Theme.ResourcesProvider resourcesProvider;
+        private final ArrayList<MessageObject> rows = new ArrayList<>();
+        private final ArrayList<long[]> rowMeta = new ArrayList<>(); // {did, mid} for non-header rows
+
+        public EditedMessagesFragment() {
+            super();
+        }
+
+        public EditedMessagesFragment(Bundle args) {
+            super(args);
+        }
+
+        public static EditedMessagesFragment newInstance(long did) {
+            Bundle b = new Bundle();
+            b.putLong("did", did);
+            EditedMessagesFragment f = new EditedMessagesFragment(b);
+            f.did = did;
+            return f;
+        }
+
+        @Override
+        public boolean onFragmentCreate() {
+            if (this.did == 0 && getArguments() != null) {
+                this.did = getArguments().getLong("did", 0L);
+            }
+            if (this.did != 0) {
+                MessagesController mc = MessagesController.getInstance(getCurrentAccount());
+                if (this.did > 0) {
+                    currentUser = mc.getUser(Long.valueOf(this.did));
+                } else {
+                    currentChat = mc.getChat(Long.valueOf(-this.did));
+                }
+            }
+            return super.onFragmentCreate();
+        }
+
+        private MessageObject createHeaderObj(String title, int date) {
+            TLRPC.TL_message dateMsg = new TLRPC.TL_message();
+            dateMsg.message = title;
+            dateMsg.id = 0;
+            dateMsg.date = date;
+            MessageObject dateObject = new MessageObject(getCurrentAccount(), dateMsg, false, false);
+            dateObject.type = 10;
+            dateObject.contentType = 1;
+            dateObject.isDateObject = true;
+            return dateObject;
+        }
+
+        @Override
+        public View createView(final Context ctx) {
+            hasOwnBackground = true;
+            Theme.createChatResources(ctx, false);
+            resourcesProvider = getResourceProvider();
+            final M3Palette pal = M3Palette.resolve(ctx);
+
+            if (actionBar == null) {
+                actionBar = createActionBar(ctx);
+            }
+            if (actionBar != null) {
+                actionBar.setAddToContainer(false);
+                actionBar.setOccupyStatusBar(!AndroidUtilities.isTablet());
+                actionBar.setBackButtonDrawable(new BackDrawable(false));
+                actionBar.setAllowOverlayTitle(false);
+                styleActionBarM3(actionBar, pal);
+                actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
+                    @Override
+                    public void onItemClick(int id) {
+                        if (id == -1) finishFragment();
+                    }
+                });
+                String titleText = currentChat != null ? currentChat.title
+                        : (currentUser != null ? ContactsController.formatName(currentUser.first_name, currentUser.last_name)
+                        : Main.tr("Изменённые сообщения", "Edited messages"));
+                actionBar.setTitle(titleText);
+                actionBar.setSubtitle(Main.tr("Изменённые сообщения", "Edited messages"));
+            }
+
+            contentView = new SizeNotifierFrameLayout(ctx);
+            contentView.setOccupyStatusBar(!AndroidUtilities.isTablet());
+            contentView.setBackgroundImage(Theme.getCachedWallpaper(), Theme.isWallpaperMotion());
+
+            int topInset = ActionBar.getCurrentActionBarHeight() + (actionBar != null && actionBar.getOccupyStatusBar() ? AndroidUtilities.statusBarHeight : 0);
+            int bottomInset = AndroidUtilities.dp(24) + getNavBarInset(ctx);
+
+            chatListView = new RecyclerListView(ctx, resourcesProvider);
+            chatListView.setClipChildren(false);
+            chatListView.setClipToPadding(false);
+            chatListView.setPadding(0, AndroidUtilities.dp(8) + topInset, 0, bottomInset);
+            chatListView.setLayoutManager(new LinearLayoutManager(ctx));
+            chatListView.setItemAnimator(null);
+
+            final RecyclerView.Adapter adapter = new RecyclerView.Adapter() {
+                @Override
+                public int getItemCount() {
+                    return rows.size();
+                }
+
+                @Override
+                public int getItemViewType(int position) {
+                    return rows.get(position).isDateObject ? 1 : 0;
+                }
+
+                @Override
+                public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup parent, int viewType) {
+                    if (viewType == 1) {
+                        org.telegram.ui.Cells.ChatActionCell actionCell = new org.telegram.ui.Cells.ChatActionCell(ctx, false, resourcesProvider);
+                        actionCell.setLayoutParams(new RecyclerView.LayoutParams(-1, -2));
+                        return new RecyclerListView.Holder(actionCell);
+                    }
+                    ChatMessageCell cell = new ChatMessageCell(ctx, getCurrentAccount(), false, null, resourcesProvider);
+                    cell.isChat = did < 0;
+                    cell.setFullyDraw(true);
+                    cell.setLayoutParams(new RecyclerView.LayoutParams(-1, -2));
+                    return new RecyclerListView.Holder(cell);
+                }
+
+                @Override
+                public void onBindViewHolder(RecyclerView.ViewHolder holder, int position) {
+                    MessageObject current = rows.get(position);
+                    if (current.isDateObject) {
+                        org.telegram.ui.Cells.ChatActionCell actionCell = (org.telegram.ui.Cells.ChatActionCell) holder.itemView;
+                        actionCell.setMessageObject(current);
+                        actionCell.setAlpha(1.0f);
+                        return;
+                    }
+                    ((ChatMessageCell) holder.itemView).setMessageObject(current, null, false, false, false);
+                }
+            };
+            chatListView.setAdapter(adapter);
+            chatListView.setOnItemClickListener((view, position) -> {
+                if (position >= 0 && position < rowMeta.size()) {
+                    long[] meta = rowMeta.get(position);
+                    if (meta != null && meta[1] > 0) {
+                        presentFragment(MessageHistoryFragment.newInstance(meta[0], (int) meta[1]));
+                    }
+                }
+            });
+            contentView.addView(chatListView, LayoutHelper.createFrame(-1, -1.0f));
+
+            emptyView = new TextView(ctx);
+            emptyView.setText(tr("Нет сохранённых изменений", "No saved edits"));
+            emptyView.setTextColor(pal.onSurfaceVariant);
+            emptyView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+            emptyView.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
+            emptyView.setGravity(Gravity.CENTER);
+            emptyView.setPadding(AndroidUtilities.dp(24), AndroidUtilities.dp(14), AndroidUtilities.dp(24), AndroidUtilities.dp(14));
+            emptyView.setBackground(createM3Shape(pal.surfaceContainer, 24, 24, 0));
+            emptyView.setVisibility(View.GONE);
+            contentView.addView(emptyView, LayoutHelper.createFrame(-2, -2, Gravity.CENTER, 24, 0, 24, 0));
+
+            if (actionBar != null) {
+                contentView.addView(actionBar);
+            }
+
+            if (db != null) {
+                final int acc = getCurrentAccount();
+                db.postToDbThread(() -> {
+                    final ArrayList<EditedSummary> loaded = db.listEditedMessagesForDialog(did);
+                    final ArrayList<MessageObject> builtRows = new ArrayList<>();
+                    final ArrayList<long[]> builtMeta = new ArrayList<>();
+                    SimpleDateFormat df = new SimpleDateFormat("d MMMM, HH:mm", Locale.getDefault());
+                    for (EditedSummary es : loaded) {
+                        if (es.lastMsg == null) continue;
+                        int sec = es.lastDate > 10000000000L ? (int) (es.lastDate / 1000L) : (int) es.lastDate;
+                        String header = tr("Правок: ", "Edits: ") + es.count;
+                        if (sec > 0) {
+                            header = header + " · " + df.format(new Date(((long) sec) * 1000L));
+                        }
+                        MessageObject mo = new MessageObject(acc, es.lastMsg, false, false);
+                        String curText = es.lastMsg.message != null ? es.lastMsg.message : "";
+                        if (!es.prevText.isEmpty() && !es.prevText.equals(curText) && (mo.caption == null || TextUtils.isEmpty(mo.caption))) {
+                            try {
+                                SpannableStringBuilder diff = HistoryAdapter.buildDiffSpannable(es.prevText, curText);
+                                if (diff != null) {
+                                    mo.messageText = diff;
+                                    mo.generateLayout(null);
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                        builtRows.add(createHeaderObj(header, sec));
+                        builtMeta.add(null);
+                        builtRows.add(mo);
+                        builtMeta.add(new long[]{es.did, es.mid});
+                    }
+                    AndroidUtilities.runOnUIThread(() -> {
+                        rows.clear();
+                        rowMeta.clear();
+                        rows.addAll(builtRows);
+                        rowMeta.addAll(builtMeta);
+                        adapter.notifyDataSetChanged();
+                        emptyView.setVisibility(rows.isEmpty() ? View.VISIBLE : View.GONE);
+                        chatListView.setVisibility(rows.isEmpty() ? View.GONE : View.VISIBLE);
+                    });
+                });
+            }
+
+            fragmentView = contentView;
+            return fragmentView;
         }
     }
 
@@ -5357,6 +5659,197 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         }
 
+        private static ArrayList<String> tokenizeForDiff(String s) {
+            ArrayList<String> tokens = new ArrayList<>();
+            if (s == null || s.isEmpty()) return tokens;
+            int n = s.length();
+            int i = 0;
+            while (i < n) {
+                char c = s.charAt(i);
+                if (c == '\n') {
+                    tokens.add("\n");
+                    i++;
+                } else if (Character.isWhitespace(c)) {
+                    int start = i;
+                    while (i < n && s.charAt(i) != '\n' && Character.isWhitespace(s.charAt(i))) i++;
+                    tokens.add(s.substring(start, i));
+                } else {
+                    int start = i;
+                    while (i < n && !Character.isWhitespace(s.charAt(i))) i++;
+                    tokens.add(s.substring(start, i));
+                }
+            }
+            return tokens;
+        }
+
+        private static void appendStyledSpan(SpannableStringBuilder sb, String text, int op, int delBg, int delFg, int insBg, int insFg) {
+            if (text == null || text.isEmpty()) return;
+            int start = sb.length();
+            sb.append(text);
+            int end = sb.length();
+            if (op == -1) {
+                sb.setSpan(new android.text.style.BackgroundColorSpan(delBg), start, end, 33);
+                sb.setSpan(new ForegroundColorSpan(delFg), start, end, 33);
+                sb.setSpan(new android.text.style.StrikethroughSpan(), start, end, 33);
+            } else if (op == 1) {
+                sb.setSpan(new android.text.style.BackgroundColorSpan(insBg), start, end, 33);
+                sb.setSpan(new ForegroundColorSpan(insFg), start, end, 33);
+            }
+        }
+
+        private static SpannableStringBuilder buildDiffSpannable(String oldText, String newText) {
+            if (oldText == null) oldText = "";
+            if (newText == null) newText = "";
+            if (oldText.equals(newText)) return null;
+
+            boolean isDark = false;
+            try {
+                isDark = Theme.isCurrentThemeDark();
+            } catch (Throwable ignored) {}
+            int delBg = isDark ? 0x3DE53935 : 0x2AE53935;
+            int delFg = isDark ? 0xFFFF8A80 : 0xFFC62828;
+            int insBg = isDark ? 0x3D43A047 : 0x2A43A047;
+            int insFg = isDark ? 0xFF81C784 : 0xFF2E7D32;
+
+            // Common prefix & suffix by char so appending/removing inside a single word works cleanly
+            int oldLen = oldText.length();
+            int newLen = newText.length();
+            int prefix = 0;
+            int minLen = Math.min(oldLen, newLen);
+            while (prefix < minLen && oldText.charAt(prefix) == newText.charAt(prefix)) {
+                prefix++;
+            }
+            int suffix = 0;
+            while (suffix < (minLen - prefix)
+                    && oldText.charAt(oldLen - 1 - suffix) == newText.charAt(newLen - 1 - suffix)) {
+                suffix++;
+            }
+
+            String prefixStr = prefix > 0 ? oldText.substring(0, prefix) : "";
+            String suffixStr = suffix > 0 ? oldText.substring(oldLen - suffix) : "";
+            String oldMid = oldText.substring(prefix, oldLen - suffix);
+            String newMid = newText.substring(prefix, newLen - suffix);
+
+            SpannableStringBuilder sb = new SpannableStringBuilder();
+            appendStyledSpan(sb, prefixStr, 0, delBg, delFg, insBg, insFg);
+
+            if (oldMid.isEmpty()) {
+                appendStyledSpan(sb, newMid, 1, delBg, delFg, insBg, insFg);
+            } else if (newMid.isEmpty()) {
+                appendStyledSpan(sb, oldMid, -1, delBg, delFg, insBg, insFg);
+            } else if ((long) oldMid.length() * (long) newMid.length() <= 160000L) {
+                // Char-level LCS for clean inline word edits
+                int n = oldMid.length();
+                int m = newMid.length();
+                int[][] dp = new int[n + 1][m + 1];
+                for (int i = n - 1; i >= 0; i--) {
+                    char ci = oldMid.charAt(i);
+                    for (int j = m - 1; j >= 0; j--) {
+                        if (ci == newMid.charAt(j)) {
+                            dp[i][j] = dp[i + 1][j + 1] + 1;
+                        } else {
+                            dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+                        }
+                    }
+                }
+                int i = 0, j = 0;
+                int curOp = 0;
+                StringBuilder buf = new StringBuilder();
+                while (i < n && j < m) {
+                    int op;
+                    char ch;
+                    if (oldMid.charAt(i) == newMid.charAt(j)) {
+                        op = 0;
+                        ch = oldMid.charAt(i++);
+                        j++;
+                    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+                        op = -1;
+                        ch = oldMid.charAt(i++);
+                    } else {
+                        op = 1;
+                        ch = newMid.charAt(j++);
+                    }
+                    if (buf.length() > 0 && op != curOp) {
+                        appendStyledSpan(sb, buf.toString(), curOp, delBg, delFg, insBg, insFg);
+                        buf.setLength(0);
+                    }
+                    curOp = op;
+                    buf.append(ch);
+                }
+                while (i < n) {
+                    if (buf.length() > 0 && curOp != -1) {
+                        appendStyledSpan(sb, buf.toString(), curOp, delBg, delFg, insBg, insFg);
+                        buf.setLength(0);
+                    }
+                    curOp = -1;
+                    buf.append(oldMid.charAt(i++));
+                }
+                while (j < m) {
+                    if (buf.length() > 0 && curOp != 1) {
+                        appendStyledSpan(sb, buf.toString(), curOp, delBg, delFg, insBg, insFg);
+                        buf.setLength(0);
+                    }
+                    curOp = 1;
+                    buf.append(newMid.charAt(j++));
+                }
+                if (buf.length() > 0) {
+                    appendStyledSpan(sb, buf.toString(), curOp, delBg, delFg, insBg, insFg);
+                }
+            } else {
+                // Fallback to word-level LCS for very long messages
+                ArrayList<String> a = tokenizeForDiff(oldMid);
+                ArrayList<String> b = tokenizeForDiff(newMid);
+                int n = a.size();
+                int m = b.size();
+                if ((long) n * (long) m > 160000L) {
+                    appendStyledSpan(sb, oldMid, -1, delBg, delFg, insBg, insFg);
+                    appendStyledSpan(sb, newMid, 1, delBg, delFg, insBg, insFg);
+                } else {
+                    int[][] dp = new int[n + 1][m + 1];
+                    for (int i = n - 1; i >= 0; i--) {
+                        String ai = a.get(i);
+                        for (int j = m - 1; j >= 0; j--) {
+                            if (ai.equals(b.get(j))) {
+                                dp[i][j] = dp[i + 1][j + 1] + 1;
+                            } else {
+                                dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+                            }
+                        }
+                    }
+                    ArrayList<Integer> ops = new ArrayList<>();
+                    ArrayList<String> vals = new ArrayList<>();
+                    int i = 0, j = 0;
+                    while (i < n && j < m) {
+                        if (a.get(i).equals(b.get(j))) {
+                            ops.add(0);
+                            vals.add(a.get(i++));
+                            j++;
+                        } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+                            ops.add(-1);
+                            vals.add(a.get(i++));
+                        } else {
+                            ops.add(1);
+                            vals.add(b.get(j++));
+                        }
+                    }
+                    while (i < n) { ops.add(-1); vals.add(a.get(i++)); }
+                    while (j < m) { ops.add(1); vals.add(b.get(j++)); }
+                    int idx = 0;
+                    while (idx < ops.size()) {
+                        int op = ops.get(idx).intValue();
+                        StringBuilder chunk = new StringBuilder();
+                        while (idx < ops.size() && ops.get(idx).intValue() == op) {
+                            chunk.append(vals.get(idx++));
+                        }
+                        appendStyledSpan(sb, chunk.toString(), op, delBg, delFg, insBg, insFg);
+                    }
+                }
+            }
+
+            appendStyledSpan(sb, suffixStr, 0, delBg, delFg, insBg, insFg);
+            return sb;
+        }
+
         private ArrayList<MessageObject> buildRows(ArrayList<MessageObject> source) {
 
             ArrayList<MessageObject> result = new ArrayList<>();
@@ -5397,6 +5890,21 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                     label = label + " · " + timeStr;
 
+                }
+
+                if (i > 0) {
+                    try {
+                        MessageObject prev = source.get(i - 1);
+                        String prevText = (prev.messageOwner != null && prev.messageOwner.message != null) ? prev.messageOwner.message : "";
+                        String curText = (item.messageOwner != null && item.messageOwner.message != null) ? item.messageOwner.message : "";
+                        if (!prevText.equals(curText) && (item.caption == null || TextUtils.isEmpty(item.caption))) {
+                            SpannableStringBuilder diff = buildDiffSpannable(prevText, curText);
+                            if (diff != null) {
+                                item.messageText = diff;
+                                item.generateLayout(null);
+                            }
+                        }
+                    } catch (Throwable ignored) {}
                 }
 
                 result.add(createHeaderObject(label, date));
@@ -7136,9 +7644,13 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             dbHandler = new Handler(dbThread.getLooper());
 
-            ensureColumns();
-
-            loadKeys();
+            postToDbThread(new Runnable() {
+                @Override
+                public void run() {
+                    ensureColumns();
+                    loadKeys();
+                }
+            });
 
         }
 
@@ -7357,7 +7869,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                         try { rawEdits.close(); } catch (Throwable ignored) {}
                     }
                 }
-                if (!Main.deletedStore.isEmpty() && Main.hm != null) {
+                if ((!Main.deletedStore.isEmpty() || !Main.ShadowbanStore.isEmpty() || !Main.RegexFiltersStore.isEmpty()) && Main.hm != null) {
                     Main.hm.ensureDynamicHooks();
                 }
 
@@ -8155,6 +8667,70 @@ public boolean addRegex(String str) {
 
             return this.editedKeys.contains(j + ":" + i);
 
+        }
+
+        public ArrayList<EditedSummary> listEditedMessagesForDialog(long did) {
+            ArrayList<EditedSummary> out = new ArrayList<>();
+            if (did == 0L) return out;
+            long altDid = did;
+            if (did < -1000000000000L) {
+                altDid = -(-did - 1000000000000L);
+            } else if (did < 0) {
+                altDid = -1000000000000L - (-did);
+            }
+            HashMap<String, Integer> counts = new HashMap<>();
+            HashMap<String, Long> dates = new HashMap<>();
+            HashMap<String, TLRPC.Message> lastMsgs = new HashMap<>();
+            HashMap<String, String> prevTexts = new HashMap<>();
+            HashMap<String, long[]> keys = new HashMap<>();
+            Cursor c = null;
+            try {
+                SQLiteDatabase db = this.helper.getReadableDatabase();
+                c = db.rawQuery(
+                        "SELECT did, mid, ver, date, data FROM message_edits WHERE did=? OR did=? ORDER BY did, mid, ver ASC LIMIT 2000",
+                        new String[]{String.valueOf(did), String.valueOf(altDid)}
+                );
+                if (c != null) {
+                    while (c.moveToNext()) {
+                        long rowDid = c.getLong(0);
+                        int rowMid = c.getInt(1);
+                        long d = c.getLong(3);
+                        String k = rowDid + ":" + rowMid;
+                        Integer prevCnt = counts.get(k);
+                        counts.put(k, Integer.valueOf((prevCnt != null ? prevCnt.intValue() : 0) + 1));
+                        Long prevDate = dates.get(k);
+                        if (prevDate == null || d > prevDate.longValue()) {
+                            dates.put(k, Long.valueOf(d));
+                        }
+                        TLRPC.Message prevMsg = lastMsgs.get(k);
+                        if (prevMsg != null && prevMsg.message != null) {
+                            prevTexts.put(k, prevMsg.message);
+                        }
+                        TLRPC.Message m = deser(c.getBlob(4));
+                        if (m != null) {
+                            lastMsgs.put(k, m);
+                        }
+                        keys.put(k, new long[]{rowDid, rowMid});
+                    }
+                }
+            } catch (Throwable t) {
+                Main.err("listEdited", new Exception(t));
+            } finally {
+                if (c != null) {
+                    try { c.close(); } catch (Throwable ignored) {}
+                }
+            }
+            for (Map.Entry<String, long[]> e : keys.entrySet()) {
+                String k = e.getKey();
+                long[] pair = e.getValue();
+                TLRPC.Message lm = lastMsgs.get(k);
+                if (lm == null) continue;
+                int cnt = counts.get(k) != null ? counts.get(k).intValue() : 1;
+                long ld = dates.get(k) != null ? dates.get(k).longValue() : 0L;
+                out.add(new EditedSummary(pair[0], (int) pair[1], cnt, ld, lm, prevTexts.get(k)));
+            }
+            out.sort((a, b) -> Long.compare(b.lastDate, a.lastDate));
+            return out;
         }
 
         public ArrayList<TLRPC.Message> listVersionsOfEditedMessage(long did, int mid) {
@@ -10020,6 +10596,16 @@ public boolean addRegex(String str) {
 
                 });
 
+                ActionBarMenuItem.addItem(viewGroup, R.drawable.msg_edit, tr("Изменённые сообщения","Edited messages"), false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public final void onClick(View view) {
+                        try {
+                            actionBarMenuItem.closeSubMenu();
+                            Main.openEditedMessages(chatActivity);
+                        } catch (Throwable ignored) {}
+                    }
+                });
+
                 ActionBarMenuItem.addItem(viewGroup, R.drawable.msg_delete_filled, tr("Очистить удалёнки","Clear deleted"), false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
 
                     @Override
@@ -10032,7 +10618,7 @@ public boolean addRegex(String str) {
 
                 });
 
-                ActionBarMenuItem.addItem(viewGroup, R.drawable.msg_delete, "Очистить ВСЕ удалёнки", false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
+                ActionBarMenuItem.addItem(viewGroup, R.drawable.msg_delete, tr("Очистить ВСЕ удалёнки", "Clear ALL deleted"), false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
                     @Override
                     public final void onClick(View view) {
                         try {
@@ -10158,6 +10744,7 @@ public boolean addRegex(String str) {
                 if (ctx == null) return;
                 CharSequence[] items = new CharSequence[]{
                     tr("Посмотреть удалёнки", "View deleted"),
+                    tr("Изменённые сообщения", "Edited messages"),
                     tr("Очистить удалёнки", "Clear deleted"),
                     tr("Очистить ВСЕ удалёнки", "Clear ALL deleted"),
                     tr("Синхронизировать чат", "Sync chat"),
@@ -10168,10 +10755,11 @@ public boolean addRegex(String str) {
                 b.setItems(items, (dlg, which) -> {
                     try {
                         if (which == 0) Main.openDeletedMessages(chatActivity);
-                        else if (which == 1) confirmPurge3dot(chatActivity);
-                        else if (which == 2) confirmPurgeAll3dot(chatActivity);
-                        else if (which == 3) Main.reloadChatFromCloud(chatActivity);
-                        else if (which == 4) Main.syncAllChatsFromCloud(null);
+                        else if (which == 1) Main.openEditedMessages(chatActivity);
+                        else if (which == 2) confirmPurge3dot(chatActivity);
+                        else if (which == 3) confirmPurgeAll3dot(chatActivity);
+                        else if (which == 4) Main.reloadChatFromCloud(chatActivity);
+                        else if (which == 5) Main.syncAllChatsFromCloud(null);
                     } catch (Throwable ignored) {}
                 });
                 chatActivity.showDialog(b.create());
@@ -12011,15 +12599,20 @@ private void go() throws Exception {
             List<Integer> unresolvedIds = new ArrayList<>(messageIds);
             if (db != null) {
                 try {
-                    StringBuilder sb = new StringBuilder();
-                    int count = 0;
+                    ArrayList<Integer> validQueryIds = new ArrayList<>(messageIds.size());
                     for (Integer mid : messageIds) {
-                        if (mid == null || mid.intValue() <= 0) continue;
-                        if (count > 0) sb.append(",");
-                        sb.append(mid.intValue());
-                        count++;
+                        if (mid != null && mid.intValue() > 0) {
+                            validQueryIds.add(mid);
+                        }
                     }
-                    if (count > 0) {
+                    final int CHUNK = 400;
+                    for (int offset = 0; offset < validQueryIds.size(); offset += CHUNK) {
+                        int end = Math.min(offset + CHUNK, validQueryIds.size());
+                        StringBuilder sb = new StringBuilder();
+                        for (int i = offset; i < end; i++) {
+                            if (i > offset) sb.append(",");
+                            sb.append(validQueryIds.get(i).intValue());
+                        }
                         org.telegram.SQLite.SQLiteCursor cursor = db.queryFinalized("SELECT uid, mid FROM messages_v2 WHERE mid IN (" + sb.toString() + ") AND is_channel = 0");
                         while (cursor.next()) {
                             long msgUid = cursor.longValue(0);
@@ -12038,6 +12631,34 @@ private void go() throws Exception {
                 } catch (Throwable t) {
                     Main.err("resolveDialogsDb", new Exception(t));
                 }
+            }
+
+            if (!unresolvedIds.isEmpty()) {
+                try {
+                    BaseFragment lastFrag = LaunchActivity.getLastFragment();
+                    if (lastFrag instanceof ChatActivity) {
+                        ChatActivity ca = (ChatActivity) lastFrag;
+                        long caDid = ca.getDialogId();
+                        TLRPC.Chat caChat = ca.getCurrentChat();
+                        boolean isChan = caChat != null && ChatObject.isChannel(caChat);
+                        if (caDid != 0 && caDid != 489000L && !isChan && ca.messages != null) {
+                            HashSet<Integer> unresolvedSet = new HashSet<>(unresolvedIds);
+                            for (MessageObject mo : ca.messages) {
+                                if (mo == null) continue;
+                                int mid = mo.getId();
+                                if (mid > 0 && unresolvedSet.remove(Integer.valueOf(mid))) {
+                                    unresolvedIds.remove(Integer.valueOf(mid));
+                                    List<Integer> list = messagesByDialog.get(caDid);
+                                    if (list == null) {
+                                        list = new ArrayList<>();
+                                        messagesByDialog.put(caDid, list);
+                                    }
+                                    list.add(Integer.valueOf(mid));
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
             }
 
             if (!unresolvedIds.isEmpty()) {
@@ -12257,7 +12878,11 @@ private void go() throws Exception {
 
                                             methodHookParam.args[1] = tempIds;
                                             if (tempIds.isEmpty()) {
-                                                methodHookParam.setResult(null);
+                                                if (methodHookParam.method instanceof Method && ArrayList.class.isAssignableFrom(((Method) methodHookParam.method).getReturnType())) {
+                                                    methodHookParam.setResult(new ArrayList<Long>());
+                                                } else {
+                                                    methodHookParam.setResult(null);
+                                                }
                                             }
 
                                             if (!validIds.isEmpty()) {
@@ -12350,7 +12975,10 @@ private void go() throws Exception {
                                             }
 
                                             methodHookParam.args[2] = tempIds;
-                                            if (isInternal && tempIds.isEmpty()) {
+                                            if (tempIds.isEmpty()) {
+                                                if (methodHookParam.args.length >= 4) {
+                                                    methodHookParam.args[3] = null;
+                                                }
                                                 methodHookParam.setResult(null);
                                             }
 
@@ -12452,7 +13080,7 @@ private void go() throws Exception {
                             for (Integer id : originalMessages) {
                                 if (id == null) continue;
                                 int v = id.intValue();
-                                boolean belongsHere = (argChannelId != 0) || (chatMids != null && chatMids.contains(id));
+                                boolean belongsHere = (argChannelId != 0) || (chatMids != null && chatMids.contains(id)) || Main.isDeletedMsg(dialogId, v);
                                 if (v > 0 && belongsHere && !DeletionBypass.consumeUi(dialogId, v)) {
                                     validIds.add(id);
                                 } else {
@@ -12601,7 +13229,21 @@ private void go() throws Exception {
 
                                 try {
 
+                                    if (!Main.cfg.b("del_show_opacity", true) || Main.deletedStore.isEmpty()) {
+
+                                        return;
+
+                                    }
+
                                     ChatMessageCell cell = (ChatMessageCell) param.thisObject;
+
+                                    MessageObject mo = cell.getMessageObject();
+
+                                    if (mo == null || !isCellDeleted(cell, mo)) {
+
+                                        return;
+
+                                    }
 
                                     float transitionAlpha = cell.getAlpha();
 
@@ -14948,11 +15590,11 @@ private void go() throws Exception {
 
                                                 Main.sf(obj, "entities", entities);
 
-                                                if (replyToTopMsg != null) {
+                                                Main.sf(obj, "replyToMsg", replyToTopMsg);
 
-                                                    Main.sf(obj, "replyQuote", null);
+                                                Main.sf(obj, "replyToTopMsg", replyToTopMsg);
 
-                                                }
+                                                Main.sf(obj, "replyQuote", null);
 
                                             }
 
@@ -16272,19 +16914,6 @@ private void go() throws Exception {
         }
 
         private void hkHideAdsOnly() {
-            try {
-                Method mPromo = MessagesController.class.getDeclaredMethod("isPromoDialog", Long.TYPE, Boolean.TYPE);
-                mPromo.setAccessible(true);
-                this.hooks.add(XposedBridge.hookMethod(mPromo, new XC_MethodHook() {
-                    @Override
-                    public void beforeHookedMethod(MethodHookParam param) {
-                        if (Main.cfg.b("hide_ads", true)) {
-                            param.setResult(Boolean.FALSE);
-                        }
-                    }
-                }));
-            } catch (Throwable ignored) {}
-
             try {
                 Class<?> vaCls = Class.forName("org.telegram.messenger.video.VideoAds");
                 for (Method m : vaCls.getDeclaredMethods()) {
