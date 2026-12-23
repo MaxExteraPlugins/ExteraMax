@@ -59,7 +59,7 @@ __id__ = "ExteraMax"
 __name__ = "ExteraMax"
 __description__ = "[EN]: Updated version of the «re:extera» plugin («ghost» mode, spy features, message filters, and much more).\n\n[RU]: Обновленная версия плагина «re:extera» (режим «призрака», функции шпиона, фильтры сообщений и многое другое)."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.6.12"
+__version__ = "1.6.13"
 __icon__ = "MaxExteraPluginsStickers/30"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.8.1"
@@ -4330,7 +4330,7 @@ class MaxReExteraPlugin(BasePlugin):
         plugin = self
         def worker():
             previous = 0.0
-            for target in [0.0, 2.0, 6.0]:
+            for target in [2.0, 8.0]:
                 delay = target - previous
                 previous = target
                 if delay > 0 and plugin._stop_event and plugin._stop_event.wait(delay):
@@ -4505,15 +4505,12 @@ class MaxReExteraPlugin(BasePlugin):
             wanted.add("TL_messages_sendReaction")
         if self._silent_active():
             wanted.update(SEND_REQS)
-        if self._factive("ghost_immediate_offline"):
+        if self._factive("ghost_immediate_offline") and is_ghost:
             wanted.update(ONLINE_REQS - {"updateStatus", "TL_account_updateStatus"})
         if self._gs("save_edits", True):
             wanted.update(("TL_updateEditMessage", "TL_updateEditChannelMessage"))
         if self._gs("save_attachments", False):
             wanted.update(("TL_updateEditMessage", "TL_updateEditChannelMessage", "TL_updateNewMessage", "TL_updateNewChannelMessage"))
-        if not (self.dex and self.dex.loaded) and (self._gs("save_last_online", False) or self._gs("presence_track", False)) and self._presence_tracked:
-            wanted.update(("TL_updateUserStatus", "TL_updateUserTyping", "TL_updateChatUserTyping",
-                           "TL_updateChannelUserTyping", "TL_updateReadHistoryOutbox"))
         if is_ghost and ((self._factive("ghost_no_read") and self._gs("read_on_action", True)) or self._gs("use_scheduled", False)):
             wanted.add("on_send_message_hook")
 

@@ -914,9 +914,9 @@ public class Main {
         }
     }
 
-    public static final String VERSION = "1.2.67";
+    public static final String VERSION = "1.2.68";
 
-    public static final int VERSION_CODE = 187;
+    public static final int VERSION_CODE = 188;
 
     private static final Set<Long> realPremiumUsers = ConcurrentHashMap.newKeySet();
     private static final Set<Long> fakedPremiumUsers = ConcurrentHashMap.newKeySet();
@@ -1087,12 +1087,6 @@ public class Main {
             }
 
             hm.init();
-
-            if (cfg.isGhost() && System.currentTimeMillis() - lastOffline > 3000L) {
-
-                sendOffline();
-
-            }
 
             if (cfg.b("hide_ads", true) || cfg.b("hide_feed_ads", true)) {
 
@@ -2733,41 +2727,11 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
     static void sendTL(TLObject tLObject) {
 
-        Method[] methods;
-
         try {
 
-            ConnectionsManager connectionsManager = ConnectionsManager.getInstance(UserConfig.selectedAccount);
+            ConnectionsManager.getInstance(UserConfig.selectedAccount).sendRequest(tLObject, null);
 
-            for (Method method : connectionsManager.getClass().getMethods()) {
-
-                if ("sendRequest".equals(method.getName())) {
-
-                    Class<?>[] parameterTypes = method.getParameterTypes();
-
-                    if (parameterTypes.length == 2 && parameterTypes[0] == TLObject.class) {
-
-                        method.invoke(connectionsManager, tLObject, Proxy.newProxyInstance(parameterTypes[1].getClassLoader(), new Class[]{parameterTypes[1]}, new InvocationHandler() {
-
-                            @Override // java.lang.reflect.InvocationHandler
-
-                            public final Object invoke(Object obj, Method method2, Object[] objArr) throws Throwable {
-
-                                return Main.lambda$sendTL$3(obj, method2, objArr);
-
-                            }
-
-                        }));
-
-                        return;
-
-                    }
-
-                }
-
-            }
-
-        } catch (Exception e) {
+        } catch (Throwable e) {
 
         }
 
@@ -11175,7 +11139,7 @@ private void go() throws Exception {
 
                     }
 
-                }, 8000L);
+                }, 15000L);
 
             }
 
