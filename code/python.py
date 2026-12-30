@@ -59,9 +59,9 @@ __id__ = "ExteraMax"
 __name__ = "ExteraMax"
 __description__ = "[EN]: Updated version of the «re:extera» plugin («ghost» mode, spy features, message filters, and much more).\n\n[RU]: Обновленная версия плагина «re:extera» (режим «призрака», функции шпиона, фильтры сообщений и многое другое)."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.6.13"
+__version__ = "1.6.23"
 __icon__ = "MaxExteraPluginsStickers/30"
-__min_version__ = "12.10.6"
+__min_version__ = "13.1.1"
 __app_version__ = ">=12.8.1"
 __sdk_version__ = ">=1.4.3.3"
 
@@ -402,6 +402,8 @@ class L:
         "delete": "Удалить", "cancel": "Отмена", "cleared": "Очищено",
         "tracker": "Трекер", "only_hidden": "Только скрытый",
         "save_last_seen": "Сохранять последний онлайн", "save_last_seen_sub": "Показывать точное время в скрытых статусах для всех пользователей («~ был(а) в HH:MM»)",
+        "track_channel_title": "Трекер названий каналов", "track_channel_title_sub": "Запоминать прошлые названия каналов и показывать «с … на …» в сообщении о смене",
+        "channel_title_history": "История названий каналов", "channel_title_history_sub": "Показать зафиксированные переименования каналов",
         "save_once_msgs": "Сохранять одноразовые", "save_once_msgs_sub": "Не удалять одноразовые сообщения после просмотра",
         "decay": "Затухание", "tracked_users": "Отслеживаемые",
         "journal": "Журнал", "wipe_tracker": "Очистить трекер",
@@ -595,6 +597,8 @@ class L:
         "delete": "Delete", "cancel": "Cancel", "cleared": "Cleared",
         "tracker": "Tracker", "only_hidden": "Hidden only",
         "save_last_seen": "Save last online", "save_last_seen_sub": "Show exact time in hidden statuses for all users («~ last seen at HH:MM»)",
+        "track_channel_title": "Track channel renames", "track_channel_title_sub": "Remember previous channel titles and show «from … to …» in rename messages",
+        "channel_title_history": "Channel rename history", "channel_title_history_sub": "View recorded channel renames",
         "save_once_msgs": "Keep one-time messages", "save_once_msgs_sub": "Don't delete one-time messages after viewing",
         "decay": "Decay", "tracked_users": "Tracked users",
         "journal": "Journal", "wipe_tracker": "Wipe tracker",
@@ -2828,7 +2832,12 @@ class Dex:
         with open(__file__, "r", encoding="utf-8") as f:
             t = f.read()
         b = t.split(f"# {DEX_BEGIN}", 1)[1].split(f"# {DEX_END}", 1)[0]
-        p = "".join(l.strip()[1:].strip() for l in b.splitlines() if l.strip().startswith("#"))
+        p = ""
+        if "_DEX_PAYLOAD" in b:
+            import ast
+            for node in ast.parse(b.strip()).body:
+                if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "_DEX_PAYLOAD" for t in node.targets):
+                    p = ast.literal_eval(node.value) or ""
         if not p:
             raise RuntimeError("dex empty")
         return zlib.decompress(base64.b64decode(p))
@@ -2862,7 +2871,7 @@ def _init_ca_nfl_refs():
 
 _TAB_GATE = {
     "tab_ghost": frozenset(["ghost_mode", "ghost_no_online", "ghost_immediate_offline", "ghost_no_typing", "ghost_no_read", "ghost_no_read_stories", "read_on_action", "use_scheduled", "silent_send", "story_when_ghost_on", "story_when_ghost_off", "drawer_ghost_btn", "local_read_msgs", "local_read_private", "local_read_groups", "local_read_channels", "local_read_stories"]),
-    "tab_spy": frozenset(["keep_app_alive", "save_deleted", "save_edits", "save_bot_chats", "presence_track", "track_own_deletions", "keep_once", "save_last_online", "del_show_mark", "del_use_icon", "del_custom_label", "del_color", "del_mark_color", "del_mark_emoji_id", "del_show_opacity", "del_opacity_level", "save_attachments", "save_attach_private", "save_attach_groups", "save_attach_channels", "max_folder_size", "cache_limit", "auto_cleanup_age", "presence_only_hidden", "presence_decay"]),
+    "tab_spy": frozenset(["keep_app_alive", "save_deleted", "save_edits", "save_bot_chats", "presence_track", "track_own_deletions", "keep_once", "save_last_online", "track_channel_title", "del_show_mark", "del_use_icon", "del_custom_label", "del_color", "del_mark_color", "del_mark_emoji_id", "del_show_opacity", "del_opacity_level", "save_attachments", "save_attach_private", "save_attach_groups", "save_attach_channels", "max_folder_size", "cache_limit", "auto_cleanup_age", "presence_only_hidden", "presence_decay"]),
     "tab_hacker": frozenset(["hide_ads", "hide_feed_ads", "no_forward_limit", "fake_premium", "allow_screenshots", "bypass_noforward", "fwd_mode", "bypass_story_save"]),
 }
 
@@ -3129,7 +3138,6 @@ def _invoke_no_arg(obj, method_name):
 # MaxExteraPlugins Shared Author & Channel Subscription Module
 # ============================================================
 class AuthorChannelHelper:
-    CONFIG_URL = "https://raw.githubusercontent.com/MaxExteraPlugins/config/main/links.json"
     GLOBAL_PREFS_NAME = "max_extera_plugins_global"
     HINT_TAG = "mep_sub_hint_cell"
 
@@ -3139,7 +3147,8 @@ class AuthorChannelHelper:
         "header": {"ru": "MaxExteraPlugins", "en": "MaxExteraPlugins"},
         "buttons": [
             {"title": {"ru": "Канал автора", "en": "Author's Channel"}, "icon": "msg_channel", "url": "https://t.me/MaxExteraPlugins"},
-            {"title": {"ru": "Сообщить о баге", "en": "Report a bug"}, "icon": "msg_help", "url": "https://t.me/MaxExteraBot"}
+            {"title": {"ru": "Сообщить о баге", "en": "Report a bug"}, "icon": "msg_help", "url": "https://t.me/MaxExteraBot"},
+            {"title": {"ru": "Исходный код", "en": "Source code"}, "icon": "msg_link", "url": "https://github.com/MaxExteraPlugins/ExteraMax"}
         ]
     }
 
@@ -3160,7 +3169,7 @@ class AuthorChannelHelper:
             lang = str(LocaleController.getInstance().getCurrentLocale().getLanguage() or "").lower()
             return lang in ("ru", "be", "uk", "kk")
         except Exception:
-            return True
+            return False
 
     @classmethod
     def tr(cls, key: str) -> str:
@@ -3262,8 +3271,8 @@ class AuthorChannelHelper:
         self._stopped = False
         self._not_sub_verified = False
         self._recheck_on_resume = False
-        self._load_remote_links_async()
         if not self._is_globally_dismissed() and not self._is_globally_subscribed():
+            self._ensure_channel_resolved_async()
             self._install_dialogs_hooks()
             self._check_initial_subscription_flow()
 
@@ -3305,50 +3314,17 @@ class AuthorChannelHelper:
         return True
 
     def _get_links(self) -> dict:
-        import json
-        raw = self._get_g_str("remote_links_cache", None)
-        if not raw:
-            raw = self.plugin.get_setting("remote_links_cache", None)
-        if raw:
-            try:
-                data = json.loads(str(raw))
-                if isinstance(data, dict):
-                    return data
-            except Exception:
-                pass
         return self.DEFAULT_LINKS
 
-    def _load_remote_links_async(self):
+    def _ensure_channel_resolved_async(self):
         def worker():
             try:
                 if self._stopped:
                     return
-                import time, urllib.request, json
-                now = int(time.time())
-                last_ts = self._get_g_long("remote_links_cache_ts", 0)
-                if not last_ts:
-                    last_ts = int(self.plugin.get_setting("remote_links_cache_ts", 0) or 0)
-                cached = self._get_g_str("remote_links_cache", None) or self.plugin.get_setting("remote_links_cache", None)
-                if now - last_ts < 21600 and cached:
-                    cid = self._get_g_long("resolved_channel_id", 0) or int(self.plugin.get_setting("resolved_channel_id", 0) or 0)
-                    if not cid:
-                        links = self._get_links()
-                        self._resolve_channel_in_telegram(links.get("channel_username", "MaxExteraPlugins"))
-                    return
-                req = urllib.request.Request(self.CONFIG_URL, headers={"User-Agent": "MaxExteraPlugins"})
-                with urllib.request.urlopen(req, timeout=4) as resp:
-                    if resp.status == 200 and not self._stopped:
-                        data = json.loads(resp.read().decode("utf-8"))
-                        if isinstance(data, dict):
-                            raw_str = json.dumps(data)
-                            self._set_g_str("remote_links_cache", raw_str)
-                            self._set_g_long("remote_links_cache_ts", now)
-                            try:
-                                self.plugin.set_setting("remote_links_cache", raw_str)
-                                self.plugin.set_setting("remote_links_cache_ts", now)
-                            except Exception:
-                                pass
-                            self._resolve_channel_in_telegram(data.get("channel_username", "MaxExteraPlugins"))
+                cid = self._get_g_long("resolved_channel_id", 0) or int(self.plugin.get_setting("resolved_channel_id", 0) or 0)
+                if not cid:
+                    links = self._get_links()
+                    self._resolve_channel_in_telegram(links.get("channel_username", "MaxExteraPlugins"))
             except Exception:
                 pass
         from client_utils import run_on_queue, EXTERNAL_NETWORK_QUEUE
@@ -4563,6 +4539,23 @@ class MaxReExteraPlugin(BasePlugin):
     def _on_presence_track_change(self, v):
         self._on_save_last_online_change(v)
 
+    def _on_track_channel_title_change(self, v):
+        val = bool(v)
+        self.set_setting("track_channel_title", val)
+        self._sc.clear()
+        if self.dex and self.dex.loaded:
+            self.dex.call("pySetBool", JString("track_channel_title"), val)
+            self.dex.call("pyFlushConfig")
+
+    def _show_channel_title_history(self, _=None):
+        try:
+            if self.dex and self.dex.loaded:
+                self.dex.call("pyShowChannelTitleHistory")
+            else:
+                BulletinHelper.show_info(L.g("no_revisions"))
+        except Exception as e:
+            log(f"[MAX] chTitleHist: {e}")
+
     def on_plugin_load(self):
         # --- Bug #5 fix: sync guard against double initialization ---
         if getattr(self, "_load_started", False):
@@ -4591,7 +4584,7 @@ class MaxReExteraPlugin(BasePlugin):
         "ghost_no_read_stories", "ghost_immediate_offline", "read_on_action", "use_scheduled",
         "local_read_msgs", "local_read_private", "local_read_groups", "local_read_channels", "local_read_stories",
         "story_when_ghost_on", "story_when_ghost_off", "keep_app_alive", "del_show_mark", "del_use_icon",
-        "del_show_opacity", "filters_enabled", "presence_track", "save_last_online",
+        "del_show_opacity", "filters_enabled", "presence_track", "save_last_online", "track_channel_title",
         "presence_only_hidden", "fwd_mode",
         "silent_send", "del_opacity_level", "presence_decay",
         # Bug fix (#14): these two were missing here, so _enforce_folder_limit() and
@@ -10563,6 +10556,8 @@ class MaxReExteraPlugin(BasePlugin):
             Divider(),
             Header(text=L.g("tracker")),
             Switch(key="save_last_online", text=L.g("save_last_seen"), default=False, subtext=L.g("save_last_seen_sub"), on_change=self._on_save_last_online_change, link_alias="spy_last_online"),
+            Switch(key="track_channel_title", text=L.g("track_channel_title"), default=False, subtext=L.g("track_channel_title_sub"), on_change=self._on_track_channel_title_change, link_alias="spy_channel_title"),
+            Text(text=L.g("channel_title_history"), icon="msg_log", subtext=L.g("channel_title_history_sub"), on_click=plugin._show_channel_title_history, link_alias="spy_channel_title_history"),
         ]
         return items
 

@@ -914,9 +914,396 @@ public class Main {
         }
     }
 
-    public static final String VERSION = "1.2.68";
+    public static final String VERSION = "1.2.77";
 
-    public static final int VERSION_CODE = 188;
+    public static final int VERSION_CODE = 197;
+
+    private static final ConcurrentHashMap<Long, String> channelLastTitle = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, java.util.concurrent.CopyOnWriteArrayList<String[]>> channelRenameHistory = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, String> renamePrevByMsg = new ConcurrentHashMap<>();
+    private static volatile boolean channelTitlesLoaded = false;
+    private static volatile boolean channelTitlesReady = false;
+
+    static void loadChannelTitlesAsync() {
+        if (channelTitlesLoaded || db == null) {
+            return;
+        }
+        channelTitlesLoaded = true;
+        db.postToDbThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (db != null) {
+                        db.loadChannelTitles();
+                    }
+                } finally {
+                    channelTitlesReady = true;
+                }
+            }
+        });
+    }
+
+    static void onChannelTitleSeen(int account, long chatId, String title) {
+        if (!loaded || !channelTitlesReady || cfg == null || !cfg.b("track_channel_title", false) || chatId <= 0L || title == null || title.isEmpty()) {
+            return;
+        }
+        String prev = channelLastTitle.get(Long.valueOf(chatId));
+        if (prev == null) {
+            if (channelLastTitle.putIfAbsent(Long.valueOf(chatId), title) == null && db != null) {
+                db.saveChannelTitle(account, chatId, "", title, System.currentTimeMillis());
+            }
+            return;
+        }
+        if (!prev.equals(title)) {
+            channelLastTitle.put(Long.valueOf(chatId), title);
+            long now = System.currentTimeMillis();
+            appendChannelRenameCache(chatId, prev, title, now);
+            if (db != null) {
+                db.saveChannelTitle(account, chatId, prev, title, now);
+            }
+        }
+    }
+
+    static void appendChannelRenameCache(long chatId, String oldTitle, String newTitle, long ts) {
+        if (oldTitle == null || oldTitle.isEmpty() || newTitle == null || newTitle.isEmpty() || oldTitle.equals(newTitle)) {
+            return;
+        }
+        Long key = Long.valueOf(chatId);
+        java.util.concurrent.CopyOnWriteArrayList<String[]> list = channelRenameHistory.get(key);
+        if (list == null) {
+            java.util.concurrent.CopyOnWriteArrayList<String[]> created = new java.util.concurrent.CopyOnWriteArrayList<>();
+            java.util.concurrent.CopyOnWriteArrayList<String[]> existing = channelRenameHistory.putIfAbsent(key, created);
+            list = existing != null ? existing : created;
+        }
+        list.add(new String[]{oldTitle, newTitle, String.valueOf(ts)});
+        while (list.size() > 50) {
+            try { list.remove(0); } catch (Throwable ignored) { break; }
+        }
+    }
+
+    static String findPrevChannelTitle(long chatId, int mid, String newTitle) {
+        if (chatId <= 0L || newTitle == null || newTitle.isEmpty()) {
+            return null;
+        }
+        String msgKey = chatId + ":" + mid;
+        String cached = mid > 0 ? renamePrevByMsg.get(msgKey) : null;
+        if (cached != null && !cached.isEmpty() && !cached.equals(newTitle)) {
+            return cached;
+        }
+        java.util.concurrent.CopyOnWriteArrayList<String[]> list = channelRenameHistory.get(Long.valueOf(chatId));
+        if (list != null) {
+            for (int i = list.size() - 1; i >= 0; i--) {
+                String[] entry = list.get(i);
+                if (entry != null && entry.length >= 2 && newTitle.equals(entry[1]) && !entry[0].isEmpty() && !entry[0].equals(newTitle)) {
+                    if (mid > 0) {
+                        if (renamePrevByMsg.size() > 500) {
+                            renamePrevByMsg.clear();
+                        }
+                        renamePrevByMsg.put(msgKey, entry[0]);
+                    }
+                    return entry[0];
+                }
+            }
+        }
+        return null;
+    }
+
+    public static class ChannelTitleHistoryFragment extends BaseFragment {
+        private RecyclerListView listView;
+        private org.telegram.ui.Components.EmptyTextProgressView emptyView;
+        private ActionBarMenuItem clearItem;
+        private final ArrayList<String[]> items = new ArrayList<>();
+        private RecyclerView.Adapter adapter;
+
+        private TLRPC.Chat findChat(long cid) {
+            try {
+                MessagesController mc = MessagesController.getInstance(getCurrentAccount());
+                return mc != null ? mc.getChat(Long.valueOf(cid)) : null;
+            } catch (Throwable ignored) {}
+            return null;
+        }
+
+        private void loadData() {
+            if (db == null) {
+                items.clear();
+                if (adapter != null) adapter.notifyDataSetChanged();
+                updateClearButton();
+                return;
+            }
+            final int acc = getCurrentAccount();
+            db.postToDbThread(new Runnable() {
+                @Override
+                public void run() {
+                    final ArrayList<String[]> raw = db != null ? db.listChannelRenames(acc, 200) : new ArrayList<String[]>();
+                    final ArrayList<String[]> filtered = new ArrayList<>();
+                    MessagesController mc = null;
+                    try { mc = MessagesController.getInstance(acc); } catch (Throwable ignored) {}
+                    for (int i = 0; i < raw.size(); i++) {
+                        String[] r = raw.get(i);
+                        int rowAcc = -1;
+                        long cid = 0L;
+                        try { rowAcc = r.length > 4 ? Integer.parseInt(r[4]) : -1; } catch (Throwable ignored) {}
+                        try { cid = Long.parseLong(r[0]); } catch (Throwable ignored) {}
+                        if (rowAcc == acc) {
+                            filtered.add(r);
+                        } else if (rowAcc == -1 && mc != null && mc.getChat(Long.valueOf(cid)) != null) {
+                            filtered.add(r);
+                        }
+                    }
+                    if (H == null) return;
+                    H.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            items.clear();
+                            items.addAll(filtered);
+                            if (adapter != null) {
+                                adapter.notifyDataSetChanged();
+                            }
+                            updateClearButton();
+                        }
+                    });
+                }
+            });
+        }
+
+        private void updateClearButton() {
+            if (clearItem != null) {
+                clearItem.setVisibility(items.isEmpty() ? View.GONE : View.VISIBLE);
+            }
+        }
+
+        @Override
+        public View createView(Context context) {
+            final boolean ru = isRu();
+            actionBar.setBackButtonImage(R.drawable.ic_ab_back);
+            actionBar.setAllowOverlayTitle(true);
+            actionBar.setTitle(ru ? "История названий каналов" : "Channel rename history");
+            clearItem = actionBar.createMenu().addItem(1, R.drawable.msg_delete);
+            clearItem.setContentDescription(ru ? "Очистить" : "Clear");
+            clearItem.setVisibility(View.GONE);
+            actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
+                @Override
+                public void onItemClick(int id) {
+                    if (id == -1) {
+                        finishFragment();
+                    } else if (id == 1) {
+                        org.telegram.ui.ActionBar.AlertDialog.Builder b = new org.telegram.ui.ActionBar.AlertDialog.Builder(context);
+                        b.setTitle(ru ? "Очистить историю?" : "Clear history?");
+                        b.setMessage(ru ? "Все зафиксированные переименования каналов будут удалены." : "All recorded channel renames will be deleted.");
+                        b.setPositiveButton(ru ? "Очистить" : "Clear", new org.telegram.ui.ActionBar.AlertDialog.OnButtonClickListener() {
+                            @Override
+                            public void onClick(org.telegram.ui.ActionBar.AlertDialog d, int w) {
+                                int acc = getCurrentAccount();
+                                for (int i = 0; i < items.size(); i++) {
+                                    long cid = 0L;
+                                    try { cid = Long.parseLong(items.get(i)[0]); } catch (Throwable ignored) {}
+                                    if (cid > 0L) {
+                                        channelRenameHistory.remove(Long.valueOf(cid));
+                                    }
+                                }
+                                renamePrevByMsg.clear();
+                                if (db != null) {
+                                    db.clearChannelTitles(acc);
+                                }
+                                items.clear();
+                                if (adapter != null) {
+                                    adapter.notifyDataSetChanged();
+                                }
+                                updateClearButton();
+                            }
+                        });
+                        b.setNegativeButton(ru ? "Отмена" : "Cancel", null);
+                        org.telegram.ui.ActionBar.AlertDialog dialog = b.create();
+                        showDialog(dialog);
+                        android.view.View button = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
+                        if (button instanceof TextView) {
+                            ((TextView) button).setTextColor(Theme.getColor(Theme.key_text_RedBold));
+                        }
+                    }
+                }
+            });
+
+            FrameLayout root = new FrameLayout(context);
+            root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
+
+            emptyView = new org.telegram.ui.Components.EmptyTextProgressView(context);
+            emptyView.setShowAtCenter(true);
+            emptyView.setText(ru ? "Пока нет зафиксированных переименований каналов" : "No recorded channel renames yet");
+            emptyView.showTextView();
+            root.addView(emptyView, LayoutHelper.createFrame(-1, -1));
+
+            listView = new RecyclerListView(context);
+            listView.setLayoutManager(new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
+            listView.setVerticalScrollBarEnabled(false);
+            listView.setEmptyView(emptyView);
+            listView.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+
+            final SimpleDateFormat df = new SimpleDateFormat("dd.MM.yy HH:mm", Locale.getDefault());
+            adapter = new RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+                @Override
+                public int getItemCount() {
+                    return items.size();
+                }
+
+                @Override
+                public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup parent, int viewType) {
+                    LinearLayout row = new LinearLayout(parent.getContext());
+                    row.setOrientation(LinearLayout.VERTICAL);
+                    row.setBackground(Theme.getSelectorDrawable(true));
+                    row.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                    LinearLayout content = new LinearLayout(parent.getContext());
+                    content.setOrientation(LinearLayout.HORIZONTAL);
+                    content.setGravity(Gravity.CENTER_VERTICAL);
+                    content.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(10), AndroidUtilities.dp(16), AndroidUtilities.dp(10));
+
+                    BackupImageView avatar = new BackupImageView(parent.getContext());
+                    avatar.setRoundRadius(AndroidUtilities.dp(22));
+                    content.addView(avatar, LayoutHelper.createLinear(44, 44, Gravity.CENTER_VERTICAL, 0, 0, 12, 0));
+
+                    LinearLayout textCol = new LinearLayout(parent.getContext());
+                    textCol.setOrientation(LinearLayout.VERTICAL);
+
+                    LinearLayout topLine = new LinearLayout(parent.getContext());
+                    topLine.setOrientation(LinearLayout.HORIZONTAL);
+                    topLine.setGravity(Gravity.CENTER_VERTICAL);
+
+                    TextView titleView = new TextView(parent.getContext());
+                    titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
+                    titleView.setTypeface(AndroidUtilities.bold());
+                    titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+                    titleView.setSingleLine(true);
+                    titleView.setEllipsize(TextUtils.TruncateAt.END);
+                    topLine.addView(titleView, LayoutHelper.createLinear(0, -2, 1.0f, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
+
+                    TextView dateView = new TextView(parent.getContext());
+                    dateView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+                    dateView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText3));
+                    dateView.setSingleLine(true);
+                    topLine.addView(dateView, LayoutHelper.createLinear(-2, -2, Gravity.CENTER_VERTICAL));
+
+                    textCol.addView(topLine, LayoutHelper.createLinear(-1, -2, 0, 0, 0, 3));
+
+                    TextView diffView = new TextView(parent.getContext());
+                    diffView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+                    diffView.setMaxLines(2);
+                    diffView.setEllipsize(TextUtils.TruncateAt.END);
+                    textCol.addView(diffView, LayoutHelper.createLinear(-1, -2));
+
+                    content.addView(textCol, LayoutHelper.createLinear(0, -2, 1.0f, Gravity.CENTER_VERTICAL));
+                    row.addView(content, LayoutHelper.createLinear(-1, -2));
+
+                    View divider = new View(parent.getContext());
+                    divider.setBackgroundColor(Theme.getColor(Theme.key_divider));
+                    LinearLayout.LayoutParams divLp = LayoutHelper.createLinear(-1, 1);
+                    divLp.height = 1;
+                    divLp.leftMargin = AndroidUtilities.dp(72);
+                    row.addView(divider, divLp);
+
+                    avatar.setTag("av");
+                    titleView.setTag("ti");
+                    dateView.setTag("dt");
+                    diffView.setTag("df");
+                    divider.setTag("dv");
+                    return new RecyclerListView.Holder(row);
+                }
+
+                @Override
+                public void onBindViewHolder(RecyclerView.ViewHolder holder, int position) {
+                    String[] r = items.get(position);
+                    long cid = 0L;
+                    long ts = 0L;
+                    try { cid = Long.parseLong(r[0]); } catch (Throwable ignored) {}
+                    try { ts = Long.parseLong(r[3]); } catch (Throwable ignored) {}
+                    String oldTitle = r[1] != null ? r[1] : "";
+                    String newTitle = r[2] != null ? r[2] : "";
+
+                    TLRPC.Chat ch = findChat(cid);
+                    String curName = (ch != null && ch.title != null && !ch.title.isEmpty()) ? ch.title : newTitle;
+
+                    BackupImageView avatar = holder.itemView.findViewWithTag("av");
+                    TextView titleView = holder.itemView.findViewWithTag("ti");
+                    TextView dateView = holder.itemView.findViewWithTag("dt");
+                    TextView diffView = holder.itemView.findViewWithTag("df");
+                    View divider = holder.itemView.findViewWithTag("dv");
+
+                    org.telegram.ui.Components.AvatarDrawable ad = new org.telegram.ui.Components.AvatarDrawable();
+                    if (ch != null) {
+                        ad.setInfo(ch);
+                        avatar.setForUserOrChat(ch, ad);
+                    } else {
+                        ad.setInfo(cid, curName, null);
+                        avatar.setImageDrawable(ad);
+                    }
+
+                    titleView.setText(curName);
+                    dateView.setText(ts > 0L ? df.format(new Date(ts)) : "");
+
+                    SpannableStringBuilder sb = new SpannableStringBuilder();
+                    int oldStart = sb.length();
+                    sb.append(oldTitle);
+                    int oldEnd = sb.length();
+                    sb.setSpan(new android.text.style.ForegroundColorSpan(Theme.getColor(Theme.key_text_RedRegular)), oldStart, oldEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    sb.setSpan(new android.text.style.StrikethroughSpan(), oldStart, oldEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+                    int arrowStart = sb.length();
+                    sb.append("  →  ");
+                    sb.setSpan(new android.text.style.ForegroundColorSpan(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText)), arrowStart, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+                    int newStart = sb.length();
+                    sb.append(newTitle);
+                    sb.setSpan(new android.text.style.ForegroundColorSpan(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4)), newStart, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    diffView.setText(sb);
+
+                    if (divider != null) {
+                        divider.setVisibility(position == items.size() - 1 ? View.GONE : View.VISIBLE);
+                    }
+                }
+            };
+            listView.setAdapter(adapter);
+            listView.setOnItemClickListener(new RecyclerListView.OnItemClickListener() {
+                @Override
+                public void onItemClick(View view, int position) {
+                    if (position < 0 || position >= items.size()) {
+                        return;
+                    }
+                    long cid = 0L;
+                    try { cid = Long.parseLong(items.get(position)[0]); } catch (Throwable ignored) {}
+                    if (cid > 0L) {
+                        try {
+                            Bundle args = new Bundle();
+                            args.putLong("chat_id", cid);
+                            presentFragment(new ChatActivity(args));
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            });
+
+            root.addView(listView, LayoutHelper.createFrame(-1, -1));
+            fragmentView = root;
+            loadData();
+            return fragmentView;
+        }
+    }
+
+    public static void pyShowChannelTitleHistory() {
+        if (H == null) {
+            return;
+        }
+        H.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    BaseFragment frag = LaunchActivity.getSafeLastFragment();
+                    if (frag != null) {
+                        frag.presentFragment(new ChannelTitleHistoryFragment());
+                    }
+                } catch (Throwable t) {
+                    err("pyShowChannelTitleHistory", new Exception(t));
+                }
+            }
+        });
+    }
 
     private static final Set<Long> realPremiumUsers = ConcurrentHashMap.newKeySet();
     private static final Set<Long> fakedPremiumUsers = ConcurrentHashMap.newKeySet();
@@ -1179,6 +1566,8 @@ public class Main {
         savePresence();
 
         presenceLoopStarted = false;
+        channelTitlesLoaded = false;
+        channelTitlesReady = false;
 
         if (H != null) {
 
@@ -3082,7 +3471,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                             ChatMessageCell cell = (ChatMessageCell) view;
                             MessageObject mo = cell.getMessageObject();
                             if (mo != null && midSet.contains(Integer.valueOf(mo.getId()))) {
-                                mo.deleted = true;
+                                mo.deleted = false;
                                 mo.forceUpdate = true;
                                 try {
                                     cell.forceResetMessageObject();
@@ -3090,7 +3479,17 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                                 try {
                                     cell.setMessageObject(mo, cell.getCurrentMessagesGroup(), false, false, false);
                                 } catch (Throwable ignored) {}
-                                cell.setAlpha(1.0f);
+                                float a = (Main.cfg.b("del_show_opacity", true) && isDeletedMsg(mo)) ? HookManager.delOp() : 1.0f;
+                                try {
+                                    if (cell.getTransitionAlpha() != a) {
+                                        cell.setTransitionAlpha(a);
+                                    }
+                                } catch (Throwable ignored) {}
+                                try {
+                                    if (cell.getAlpha() != a) {
+                                        cell.setAlpha(a);
+                                    }
+                                } catch (Throwable ignored) {}
                                 adapter.notifyItemChanged(chatListView.getChildAdapterPosition(cell));
                                 try {
                                     cell.relayout();
@@ -7626,6 +8025,70 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         void postToDbThread(Runnable r) { dbHandler.post(r); }
 
+        public void saveChannelTitle(final int account, final long chatId, final String oldTitle, final String newTitle, final long ts) {
+            if (chatId <= 0L || newTitle == null || newTitle.isEmpty()) return;
+            postToDbThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        SQLiteDatabase writable = VaultDb.this.helper.getWritableDatabase();
+                        ContentValues cv = new ContentValues();
+                        cv.put("chat_id", Long.valueOf(chatId));
+                        cv.put("old_title", oldTitle != null ? oldTitle : "");
+                        cv.put("new_title", newTitle);
+                        cv.put("ts", Long.valueOf(ts));
+                        cv.put("account", Integer.valueOf(account));
+                        writable.insert("channel_titles", null, cv);
+                    } catch (Throwable ignored) {}
+                }
+            });
+        }
+
+        public void loadChannelTitles() {
+            try {
+                SQLiteDatabase writable = this.helper.getWritableDatabase();
+                writable.execSQL("CREATE TABLE IF NOT EXISTS channel_titles(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, old_title TEXT NOT NULL DEFAULT '', new_title TEXT NOT NULL, ts INTEGER NOT NULL, account INTEGER NOT NULL DEFAULT -1)");
+                Cursor c = writable.rawQuery("SELECT chat_id, old_title, new_title, ts FROM channel_titles ORDER BY id ASC", null);
+                while (c.moveToNext()) {
+                    long cid = c.getLong(0);
+                    String oldT = c.getString(1);
+                    String newT = c.getString(2);
+                    long ts = c.getLong(3);
+                    if (cid > 0L && newT != null && !newT.isEmpty()) {
+                        Main.channelLastTitle.put(Long.valueOf(cid), newT);
+                        if (oldT != null && !oldT.isEmpty() && !oldT.equals(newT)) {
+                            Main.appendChannelRenameCache(cid, oldT, newT, ts);
+                        }
+                    }
+                }
+                c.close();
+            } catch (Throwable ignored) {}
+        }
+
+        public ArrayList<String[]> listChannelRenames(int account, int limit) {
+            ArrayList<String[]> res = new ArrayList<>();
+            try {
+                SQLiteDatabase readable = this.helper.getReadableDatabase();
+                Cursor c = readable.rawQuery("SELECT chat_id, old_title, new_title, ts, account FROM channel_titles WHERE old_title != '' AND (account = ? OR account = -1) ORDER BY id DESC LIMIT " + Math.max(1, limit), new String[]{String.valueOf(account)});
+                while (c.moveToNext()) {
+                    res.add(new String[]{String.valueOf(c.getLong(0)), c.getString(1), c.getString(2), String.valueOf(c.getLong(3)), String.valueOf(c.getInt(4))});
+                }
+                c.close();
+            } catch (Throwable ignored) {}
+            return res;
+        }
+
+        public void clearChannelTitles(final int account) {
+            postToDbThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        VaultDb.this.helper.getWritableDatabase().delete("channel_titles", "account = ? OR account = -1", new String[]{String.valueOf(account)});
+                    } catch (Throwable ignored) {}
+                }
+            });
+        }
+
         public void saveReadDate(final long did, final int mid, final int readDate) {
             if (did == 0 || mid <= 0 || readDate <= 0) return;
             postToDbThread(new Runnable() {
@@ -7663,7 +8126,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         private void ensureColumns() {
 
-            if (Main.cfg != null && Main.cfg.b("db_cols_v9_ok", false)) {
+            if (Main.cfg != null && Main.cfg.b("db_cols_v11_ok", false)) {
 
                 return;
 
@@ -7730,8 +8193,22 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                 }
                 writableDatabase.execSQL("CREATE TABLE IF NOT EXISTS shadowban(uid INTEGER PRIMARY KEY, hide_dialog INTEGER NOT NULL DEFAULT 0, hide_groups INTEGER NOT NULL DEFAULT 1)");
                 writableDatabase.execSQL("CREATE TABLE IF NOT EXISTS dialog_exclusions(did INTEGER PRIMARY KEY, reading INTEGER NOT NULL DEFAULT 0, typing INTEGER NOT NULL DEFAULT 0)");
+                writableDatabase.execSQL("CREATE TABLE IF NOT EXISTS channel_titles(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, old_title TEXT NOT NULL DEFAULT '', new_title TEXT NOT NULL, ts INTEGER NOT NULL, account INTEGER NOT NULL DEFAULT -1)");
+                writableDatabase.execSQL("CREATE INDEX IF NOT EXISTS idx_channel_titles_chat ON channel_titles(chat_id, ts)");
+                Cursor cChCols = writableDatabase.rawQuery("PRAGMA table_info(channel_titles)", null);
+                boolean hasChAccount = false;
+                while (cChCols.moveToNext()) {
+                    if ("account".equals(cChCols.getString(1))) {
+                        hasChAccount = true;
+                        break;
+                    }
+                }
+                cChCols.close();
+                if (!hasChAccount) {
+                    writableDatabase.execSQL("ALTER TABLE channel_titles ADD COLUMN account INTEGER NOT NULL DEFAULT -1");
+                }
                 if (Main.cfg != null) {
-                    Main.cfg.set("db_cols_v9_ok", true);
+                    Main.cfg.set("db_cols_v11_ok", true);
                 }
 
             } catch (Exception e) {
@@ -9043,6 +9520,10 @@ public boolean addRegex(String str) {
 
                 sQLiteDatabase.execSQL("CREATE TABLE IF NOT EXISTS regex_filters(regex TEXT NOT NULL,PRIMARY KEY(regex))");
 
+                sQLiteDatabase.execSQL("CREATE TABLE IF NOT EXISTS channel_titles(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, old_title TEXT NOT NULL DEFAULT '', new_title TEXT NOT NULL, ts INTEGER NOT NULL, account INTEGER NOT NULL DEFAULT -1)");
+
+                sQLiteDatabase.execSQL("CREATE INDEX IF NOT EXISTS idx_channel_titles_chat ON channel_titles(chat_id, ts)");
+
             }
 
             @Override // android.database.sqlite.SQLiteOpenHelper
@@ -10135,6 +10616,7 @@ public boolean addRegex(String str) {
         private volatile boolean nflLimitHooked = false;
         private volatile boolean schedHooked = false;
         private volatile boolean sendReqHooked = false;
+        private volatile boolean channelTitleHooked = false;
 
         private static Set<String> mSet(Object... args) {
 
@@ -11147,6 +11629,8 @@ private void go() throws Exception {
 
             hkProcDel();
 
+            hkReplaceMsg();
+
             hkDelMsgs();
 
             hkShadowbanProfileMenu();
@@ -11190,6 +11674,16 @@ private void go() throws Exception {
                     updatesHooked = true;
 
                     hkUpdates();
+
+                }
+
+                if (!channelTitleHooked && Main.cfg.b("track_channel_title", false)) {
+
+                    channelTitleHooked = true;
+
+                    Main.loadChannelTitlesAsync();
+
+                    hkChannelTitle();
 
                 }
 
@@ -12524,6 +13018,16 @@ private void go() throws Exception {
 
             }
 
+            public static boolean peekUi(long dialogId, int messageId) {
+
+                if (isPurgeBypassed(dialogId, messageId)) return true;
+
+                Long exp = ui.get(key(dialogId, messageId));
+
+                return exp != null && exp.longValue() >= SystemClock.elapsedRealtime();
+
+            }
+
             private static boolean consume(ConcurrentHashMap<String, Long> map, String k) {
 
                 Long exp = map.remove(k);
@@ -12841,6 +13345,7 @@ private void go() throws Exception {
                                             }
 
                                             methodHookParam.args[1] = tempIds;
+                                            Log.i(TAG, "[DEL] hkMD did=" + did + " valid=" + validIds.size() + " temp=" + tempIds.size() + " orig=" + original.size() + " first=" + (original.isEmpty() ? 0 : original.get(0)) + " last=" + (original.isEmpty() ? 0 : original.get(original.size() - 1)));
                                             if (tempIds.isEmpty()) {
                                                 if (methodHookParam.method instanceof Method && ArrayList.class.isAssignableFrom(((Method) methodHookParam.method).getReturnType())) {
                                                     methodHookParam.setResult(new ArrayList<Long>());
@@ -12884,20 +13389,42 @@ private void go() throws Exception {
                                         try {
                                             if (!Main.cfg.b("save_deleted", true) || Main.db == null) return;
                                             if (rangeDeleteActive.get()) return;
-                                            long did = ((Number) methodHookParam.args[0]).longValue();
-                                            int mid = ((Number) methodHookParam.args[1]).intValue();
-                                            if (did == 489000L || Main.purgeDialogs.contains(Long.valueOf(did))) return;
-                                            if (did != 0 && !Main.cfg.b("save_bot_chats", false) && Main.isBotDialog(did)) return;
+                                            long rawId = ((Number) methodHookParam.args[0]).longValue();
+                                            int maxMid = ((Number) methodHookParam.args[1]).intValue();
+                                            long did = rawId > 0L ? -rawId : rawId;
+                                            if (did == 0L || did == 489000L || Main.purgeDialogs.contains(Long.valueOf(did)) || Main.purgeDialogs.contains(Long.valueOf(rawId))) return;
+                                            if (!Main.cfg.b("save_bot_chats", false) && Main.isBotDialog(did)) return;
 
-                                            if (mid > 0 && !DeletionBypass.consumeStorage(did, mid)) {
-                                                methodHookParam.setResult(null);
-                                                if (did != 0) {
-                                                    int currentAccount = Main.resolveAccount(methodHookParam.thisObject);
-                                                    List<Integer> targetIds = Collections.singletonList(Integer.valueOf(mid));
-                                                    Main.addDeleted(did, targetIds);
-                                                    saveDeletedBatch(did, targetIds);
-                                                    Main.forceUpdateViews(currentAccount, did, targetIds);
+                                            if (maxMid > 0 && !DeletionBypass.consumeStorage(did, maxMid)) {
+                                                if (methodHookParam.method instanceof Method && ArrayList.class.isAssignableFrom(((Method) methodHookParam.method).getReturnType())) {
+                                                    methodHookParam.setResult(new ArrayList<Long>());
+                                                } else {
+                                                    methodHookParam.setResult(null);
                                                 }
+                                                int currentAccount = Main.resolveAccount(methodHookParam.thisObject);
+                                                ArrayList<Integer> targetIds = new ArrayList<>();
+                                                try {
+                                                    MessagesStorage storage = (MessagesStorage) methodHookParam.thisObject;
+                                                    org.telegram.SQLite.SQLiteDatabase sdb = storage != null ? storage.getDatabase() : null;
+                                                    if (sdb != null) {
+                                                        org.telegram.SQLite.SQLiteCursor cursor = sdb.queryFinalized(
+                                                                String.format(Locale.US, "SELECT mid FROM messages_v2 WHERE uid = %d AND mid <= %d AND mid > 0", did, maxMid)
+                                                        );
+                                                        while (cursor.next()) {
+                                                            int m = cursor.intValue(0);
+                                                            if (m > 0 && !DeletionBypass.consumeStorage(did, m)) {
+                                                                targetIds.add(Integer.valueOf(m));
+                                                            }
+                                                        }
+                                                        cursor.dispose();
+                                                    }
+                                                } catch (Throwable ignored) {}
+                                                if (!targetIds.contains(Integer.valueOf(maxMid))) {
+                                                    targetIds.add(Integer.valueOf(maxMid));
+                                                }
+                                                Main.addDeleted(did, targetIds);
+                                                saveDeletedBatch(did, targetIds);
+                                                Main.forceUpdateViews(currentAccount, did, targetIds);
                                             }
                                         } catch (Throwable t) {
                                             Main.err("hkMD_single", new Exception(t));
@@ -12939,10 +13466,11 @@ private void go() throws Exception {
                                             }
 
                                             methodHookParam.args[2] = tempIds;
+                                            Log.i(TAG, "[DEL] hkUD did=" + did + " ch=" + channelId + " valid=" + validIds.size() + " temp=" + tempIds.size() + " orig=" + original.size());
+                                            if (!validIds.isEmpty() && methodHookParam.args.length >= 4) {
+                                                methodHookParam.args[3] = null;
+                                            }
                                             if (tempIds.isEmpty()) {
-                                                if (methodHookParam.args.length >= 4) {
-                                                    methodHookParam.args[3] = null;
-                                                }
                                                 methodHookParam.setResult(null);
                                             }
 
@@ -12993,8 +13521,65 @@ private void go() throws Exception {
                             }
                         }));
                     } catch (Exception e) {}
+                } else if ("markDialogMessageAsDeleted".equals(method.getName())) {
+                    Class<?>[] pts = method.getParameterTypes();
+                    if (pts.length == 2 && pts[0] == Long.TYPE && pts[1] == ArrayList.class) {
+                        try {
+                            method.setAccessible(true);
+                            this.hooks.add(XposedBridge.hookMethod(method, new XC_MethodHook() {
+                                @Override
+                                public void beforeHookedMethod(XC_MethodHook.MethodHookParam param) {
+                                    try {
+                                        if (!Main.cfg.b("save_deleted", true) || Main.db == null) return;
+                                        long did = ((Number) param.args[0]).longValue();
+                                        if (did == 0L || did == 489000L || Main.purgeDialogs.contains(Long.valueOf(did))) return;
+                                        if (!Main.cfg.b("save_bot_chats", false) && Main.isBotDialog(did)) return;
+                                        ArrayList<Integer> orig = (ArrayList<Integer>) param.args[1];
+                                        if (orig == null || orig.isEmpty()) return;
+                                        ArrayList<Integer> allow = new ArrayList<>();
+                                        ArrayList<Integer> protect = new ArrayList<>();
+                                        for (Integer id : orig) {
+                                            if (id == null) continue;
+                                            int v = id.intValue();
+                                            if (v > 0 && !DeletionBypass.peekUi(did, v)) {
+                                                protect.add(id);
+                                            } else {
+                                                allow.add(id);
+                                            }
+                                        }
+                                        if (!protect.isEmpty()) {
+                                            Main.addDeleted(did, protect);
+                                            saveDeletedBatch(did, protect);
+                                        }
+                                        param.args[1] = allow;
+                                        if (allow.isEmpty()) {
+                                            param.setResult(null);
+                                        }
+                                    } catch (Throwable ignored) {}
+                                }
+                            }));
+                        } catch (Throwable ignored) {}
+                    }
                 }
             }
+            try {
+                Method mDelDlg = MessagesStorage.class.getDeclaredMethod("deleteDialog", Long.TYPE, Integer.TYPE);
+                mDelDlg.setAccessible(true);
+                this.hooks.add(XposedBridge.hookMethod(mDelDlg, new XC_MethodHook() {
+                    @Override
+                    public void beforeHookedMethod(XC_MethodHook.MethodHookParam param) {
+                        try {
+                            if (!Main.cfg.b("save_deleted", true) || Main.db == null) return;
+                            long did = ((Number) param.args[0]).longValue();
+                            int messagesOnly = ((Number) param.args[1]).intValue();
+                            if (messagesOnly == 3 && did != 0L && did != 489000L && !Main.purgeDialogs.contains(Long.valueOf(did)) && Main.hasDeletedForDialog(did)) {
+                                Log.i(TAG, "[DEL] block deleteDialog(3) did=" + did);
+                                param.setResult(null);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }));
+            } catch (Throwable ignored) {}
         }
 
         private void hkProcDel() {
@@ -13038,6 +13623,17 @@ private void go() throws Exception {
                                     if (mo != null && mo.getId() > 0) chatMids.add(Integer.valueOf(mo.getId()));
                                 }
                             }
+                            Object dmById = null;
+                            ArrayList<MessageObject> dmList = null;
+                            try {
+                                MessagesController mc = MessagesController.getInstance(chatActivity.getCurrentAccount());
+                                if (mc != null) {
+                                    dmById = Main.gf(mc, "dialogMessagesByIds");
+                                    if (mc.dialogMessage != null) {
+                                        dmList = mc.dialogMessage.get(dialogId);
+                                    }
+                                }
+                            } catch (Throwable ignored) {}
 
                             ArrayList<Integer> validIds = new ArrayList<>();
                             ArrayList<Integer> tempIds = new ArrayList<>();
@@ -13045,6 +13641,14 @@ private void go() throws Exception {
                                 if (id == null) continue;
                                 int v = id.intValue();
                                 boolean belongsHere = (argChannelId != 0) || (chatMids != null && chatMids.contains(id)) || Main.isDeletedMsg(dialogId, v);
+                                if (!belongsHere && dmById != null) {
+                                    try {
+                                        Object found = Main.mapGet(dmById, v);
+                                        if (found instanceof MessageObject && ((MessageObject) found).getDialogId() == dialogId) {
+                                            belongsHere = true;
+                                        }
+                                    } catch (Throwable ignored) {}
+                                }
                                 if (v > 0 && belongsHere && !DeletionBypass.consumeUi(dialogId, v)) {
                                     validIds.add(id);
                                 } else {
@@ -13053,14 +13657,28 @@ private void go() throws Exception {
                             }
 
                             methodHookParam.args[0] = tempIds;
+                            Log.i(TAG, "[DEL] hkPD did=" + dialogId + " ch=" + argChannelId + " valid=" + validIds.size() + " temp=" + tempIds.size() + " orig=" + originalMessages.size() + " last=" + (originalMessages.isEmpty() ? 0 : originalMessages.get(originalMessages.size() - 1)));
+                            if (tempIds.isEmpty()) {
+                                methodHookParam.setResult(null);
+                            }
 
                             if (!validIds.isEmpty()) {
                                 Main.addDeleted(dialogId, validIds);
                                 saveDeletedBatch(dialogId, validIds);
+                                HashSet<Integer> validSet = new HashSet<>(validIds);
                                 try {
                                     if (chatActivity.messages != null) {
                                         for (MessageObject mo : chatActivity.messages) {
-                                            if (mo != null && mo.deleted && validIds.contains(Integer.valueOf(mo.getId()))) {
+                                            if (mo != null && mo.deleted && validSet.contains(Integer.valueOf(mo.getId()))) {
+                                                mo.deleted = false;
+                                            }
+                                        }
+                                    }
+                                } catch (Throwable ignored) {}
+                                try {
+                                    if (dmList != null) {
+                                        for (MessageObject mo : dmList) {
+                                            if (mo != null && mo.deleted && validSet.contains(Integer.valueOf(mo.getId()))) {
                                                 mo.deleted = false;
                                             }
                                         }
@@ -13078,56 +13696,306 @@ private void go() throws Exception {
             }
         }
 
+        private void hkReplaceMsg() {
+            try {
+                Method mRep = ChatActivity.class.getDeclaredMethod("replaceMessageObjects", ArrayList.class, Integer.TYPE, Boolean.TYPE, Boolean.TYPE);
+                mRep.setAccessible(true);
+                this.hooks.add(XposedBridge.hookMethod(mRep, new XC_MethodHook() {
+                    @Override
+                    public void beforeHookedMethod(XC_MethodHook.MethodHookParam param) {
+                        try {
+                            if (!Main.cfg.b("save_deleted", true) || Main.db == null) return;
+                            ArrayList list = (ArrayList) param.args[0];
+                            if (list == null || list.isEmpty()) return;
+                            ChatActivity ca = (ChatActivity) param.thisObject;
+                            if (ca.getChatMode() != 0) return;
+                            long did = ca.getDialogId();
+                            if (did == 0L || did == 489000L || Main.purgeDialogs.contains(Long.valueOf(did))) return;
+                            if (!Main.cfg.b("save_bot_chats", false) && Main.isBotDialog(did)) return;
+
+                            ArrayList keep = null;
+                            ArrayList<Integer> blockedMids = null;
+                            for (int i = 0, n = list.size(); i < n; i++) {
+                                Object obj = list.get(i);
+                                if (!(obj instanceof MessageObject)) {
+                                    if (keep != null) keep.add(obj);
+                                    continue;
+                                }
+                                MessageObject mo = (MessageObject) obj;
+                                int mid = mo.getId();
+                                boolean isEmpty = mo.type < 0 || mo.messageOwner instanceof TLRPC.TL_messageEmpty;
+                                boolean isClear = mo.messageOwner != null && mo.messageOwner.action instanceof TLRPC.TL_messageActionHistoryClear;
+                                boolean isWipe = isEmpty || isClear;
+                                if (isWipe || (did > 0L && mid > 0 && mo.messageOwner != null && (mo.deleted || mo.messageOwner.edit_date == 0))) {
+                                    Log.i(TAG, "[DEL] replaceMO did=" + did + " mid=" + mid + " type=" + mo.type
+                                            + " del=" + mo.deleted
+                                            + " owner=" + (mo.messageOwner != null ? mo.messageOwner.getClass().getSimpleName() : "null")
+                                            + " act=" + (mo.messageOwner != null && mo.messageOwner.action != null ? mo.messageOwner.action.getClass().getSimpleName() : "none")
+                                            + " wipe=" + isWipe
+                                            + " msgLen=" + (mo.messageOwner != null && mo.messageOwner.message != null ? mo.messageOwner.message.length() : -1));
+                                }
+                                if (isWipe && mid > 0 && !DeletionBypass.consumeUi(did, mid)) {
+                                    if (keep == null) {
+                                        keep = new ArrayList();
+                                        for (int j = 0; j < i; j++) keep.add(list.get(j));
+                                    }
+                                    if (blockedMids == null) blockedMids = new ArrayList<>();
+                                    blockedMids.add(Integer.valueOf(mid));
+                                    continue;
+                                }
+                                if (keep != null) keep.add(obj);
+                            }
+                            if (blockedMids != null && !blockedMids.isEmpty()) {
+                                Main.addDeleted(did, blockedMids);
+                                saveDeletedBatch(did, blockedMids);
+                                param.args[0] = keep;
+                                if (keep.isEmpty()) {
+                                    param.setResult(null);
+                                }
+                                Main.forceUpdateViews(ca.getCurrentAccount(), did, blockedMids);
+                            }
+                        } catch (Throwable t) {
+                            Main.err("hkReplaceMsg", new Exception(t));
+                        }
+                    }
+                }));
+            } catch (Throwable t) {
+                Main.err("hkReplaceMsg.hook", new Exception(t));
+            }
+            try {
+                for (Method m : MessagesStorage.class.getDeclaredMethods()) {
+                    if (!"putMessages".equals(m.getName())) continue;
+                    Class<?>[] pts = m.getParameterTypes();
+                    if (pts.length >= 7 && pts[0] == ArrayList.class) {
+                        m.setAccessible(true);
+                        this.hooks.add(XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            public void beforeHookedMethod(XC_MethodHook.MethodHookParam param) {
+                                try {
+                                    if (!Main.cfg.b("save_deleted", true) || Main.db == null) return;
+                                    ArrayList list = (ArrayList) param.args[0];
+                                    if (list == null || list.isEmpty()) return;
+                                    ArrayList keep = null;
+                                    for (int i = 0, n = list.size(); i < n; i++) {
+                                        Object obj = list.get(i);
+                                        if (!(obj instanceof TLRPC.Message)) {
+                                            if (keep != null) keep.add(obj);
+                                            continue;
+                                        }
+                                        TLRPC.Message msg = (TLRPC.Message) obj;
+                                        boolean isWipe = (msg instanceof TLRPC.TL_messageEmpty) || (msg.action instanceof TLRPC.TL_messageActionHistoryClear);
+                                        if (isWipe && msg.id > 0) {
+                                            long did = 0L;
+                                            try { did = MessageObject.getDialogId(msg); } catch (Throwable ignored) {}
+                                            if (did != 0L && did != 489000L && !Main.purgeDialogs.contains(Long.valueOf(did))
+                                                    && (Main.cfg.b("save_bot_chats", false) || !Main.isBotDialog(did))
+                                                    && !DeletionBypass.consumeStorage(did, msg.id)) {
+                                                Log.i(TAG, "[DEL] putMsg blocked did=" + did + " mid=" + msg.id + " cls=" + msg.getClass().getSimpleName());
+                                                if (keep == null) {
+                                                    keep = new ArrayList();
+                                                    for (int j = 0; j < i; j++) keep.add(list.get(j));
+                                                }
+                                                Main.addDeleted(did, Collections.singletonList(Integer.valueOf(msg.id)));
+                                                saveDeletedBatch(did, Collections.singletonList(Integer.valueOf(msg.id)));
+                                                continue;
+                                            }
+                                        }
+                                        if (keep != null) keep.add(obj);
+                                    }
+                                    if (keep != null) {
+                                        param.args[0] = keep;
+                                        if (keep.isEmpty()) {
+                                            param.setResult(null);
+                                        }
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                        }));
+                    }
+                }
+            } catch (Throwable t) {
+                Main.err("hkPutMessages", new Exception(t));
+            }
+        }
+
+        private void hkChannelTitle() {
+            Field mcAccTmp = null;
+            try {
+                mcAccTmp = org.telegram.messenger.BaseController.class.getDeclaredField("currentAccount");
+                mcAccTmp.setAccessible(true);
+            } catch (Throwable ignored) {}
+            final Field fMcAcc = mcAccTmp;
+            try {
+                Method mPutChat = MessagesController.class.getDeclaredMethod("putChat", TLRPC.Chat.class, Boolean.TYPE);
+                this.hooks.add(XposedBridge.hookMethod(mPutChat, new XC_MethodHook() {
+                    @Override
+                    public void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
+                        try {
+                            if (!Main.cfg.b("track_channel_title", false)) {
+                                return;
+                            }
+                            TLRPC.Chat chat = (TLRPC.Chat) param.args[0];
+                            if (chat != null && ChatObject.isChannel(chat) && !chat.megagroup && chat.title != null && !chat.title.isEmpty()) {
+                                int acc = UserConfig.selectedAccount;
+                                if (fMcAcc != null && param.thisObject != null) {
+                                    try { acc = fMcAcc.getInt(param.thisObject); } catch (Throwable ignored) {}
+                                }
+                                Main.onChannelTitleSeen(acc, chat.id, chat.title);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }));
+            } catch (Throwable t) {
+                Main.err("hkChannelTitle.putChat", new Exception(t));
+            }
+            try {
+                Method mPutChats = MessagesController.class.getDeclaredMethod("putChats", ArrayList.class, Boolean.TYPE);
+                this.hooks.add(XposedBridge.hookMethod(mPutChats, new XC_MethodHook() {
+                    @Override
+                    public void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
+                        try {
+                            if (!Main.cfg.b("track_channel_title", false)) {
+                                return;
+                            }
+                            ArrayList chats = (ArrayList) param.args[0];
+                            if (chats == null) {
+                                return;
+                            }
+                            int acc = UserConfig.selectedAccount;
+                            if (fMcAcc != null && param.thisObject != null) {
+                                try { acc = fMcAcc.getInt(param.thisObject); } catch (Throwable ignored) {}
+                            }
+                            for (int i = 0, n = chats.size(); i < n; i++) {
+                                Object o = chats.get(i);
+                                if (o instanceof TLRPC.Chat) {
+                                    TLRPC.Chat chat = (TLRPC.Chat) o;
+                                    if (ChatObject.isChannel(chat) && !chat.megagroup && chat.title != null && !chat.title.isEmpty()) {
+                                        Main.onChannelTitleSeen(acc, chat.id, chat.title);
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }));
+            } catch (Throwable t) {
+                Main.err("hkChannelTitle.putChats", new Exception(t));
+            }
+            try {
+                Method mUpdText = MessageObject.class.getDeclaredMethod("updateMessageText", java.util.AbstractMap.class, java.util.AbstractMap.class, LongSparseArray.class, LongSparseArray.class);
+                mUpdText.setAccessible(true);
+                this.hooks.add(XposedBridge.hookMethod(mUpdText, new XC_MethodHook() {
+                    @Override
+                    public void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
+                        try {
+                            if (!Main.cfg.b("track_channel_title", false)) {
+                                return;
+                            }
+                            MessageObject mo = (MessageObject) param.thisObject;
+                            if (mo == null || mo.messageOwner == null || !(mo.messageOwner.action instanceof TLRPC.TL_messageActionChatEditTitle)) {
+                                return;
+                            }
+                            if (mo.messageOwner.peer_id == null || mo.messageOwner.peer_id.channel_id == 0L) {
+                                return;
+                            }
+                            long cid = mo.messageOwner.peer_id.channel_id;
+                            String newTitle = mo.messageOwner.action.title;
+                            if (newTitle == null || newTitle.isEmpty()) {
+                                return;
+                            }
+                            TLRPC.Chat chat = null;
+                            try {
+                                if (param.args != null && param.args.length > 1 && param.args[1] instanceof java.util.AbstractMap) {
+                                    Object cObj = ((java.util.AbstractMap) param.args[1]).get(Long.valueOf(cid));
+                                    if (cObj instanceof TLRPC.Chat) {
+                                        chat = (TLRPC.Chat) cObj;
+                                    }
+                                }
+                                if (chat == null && param.args != null && param.args.length > 3 && param.args[3] instanceof LongSparseArray) {
+                                    Object cObj = ((LongSparseArray) param.args[3]).get(cid);
+                                    if (cObj instanceof TLRPC.Chat) {
+                                        chat = (TLRPC.Chat) cObj;
+                                    }
+                                }
+                                if (chat == null) {
+                                    chat = MessagesController.getInstance(mo.currentAccount).getChat(Long.valueOf(cid));
+                                }
+                            } catch (Throwable ignored) {}
+                            if (chat != null && (!ChatObject.isChannel(chat) || chat.megagroup)) {
+                                return;
+                            }
+                            String oldTitle = Main.findPrevChannelTitle(cid, mo.getId(), newTitle);
+                            if (oldTitle != null && !oldTitle.isEmpty() && !oldTitle.equals(newTitle)) {
+                                mo.messageText = Main.isRu()
+                                        ? ("Канал изменил название с «" + oldTitle + "» на «" + newTitle + "»")
+                                        : ("Channel changed name from «" + oldTitle + "» to «" + newTitle + "»");
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }));
+            } catch (Throwable t) {
+                Main.err("hkChannelTitle.updateMessageText", new Exception(t));
+            }
+        }
+
         private void hkSetMsg() {
             try {
+                XC_MethodHook setMsgHook = new XC_MethodHook() {
+                    @Override
+                    public void afterHookedMethod(XC_MethodHook.MethodHookParam methodHookParam) {
+                        try {
+                            ChatMessageCell cell = (ChatMessageCell) methodHookParam.thisObject;
+                            MessageObject mo = (methodHookParam.args != null && methodHookParam.args.length > 0 && methodHookParam.args[0] instanceof MessageObject)
+                                    ? (MessageObject) methodHookParam.args[0]
+                                    : cell.getMessageObject();
+                            if (Main.cfg.b("del_show_opacity", true)) {
+                                boolean isDel = mo != null && isCellDeleted(cell, mo);
+                                float a = isDel ? delOp() : 1.0f;
+                                try {
+                                    if (cell.getTransitionAlpha() != a) {
+                                        cell.setTransitionAlpha(a);
+                                    }
+                                } catch (Throwable ignored) {}
+                                try {
+                                    if (cell.getAlpha() != a) {
+                                        cell.setAlpha(a);
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                            if ((Main.cfg.b("presence_track", false) || Main.cfg.b("save_last_online", false))
+                                    && mo != null && !mo.isDateObject && !mo.isOutOwner()
+                                    && mo.messageOwner != null && mo.messageOwner.id > 0 && mo.messageOwner.date > 0
+                                    && (mo.messageOwner.from_id instanceof TLRPC.TL_peerUser)
+                                    && mo.messageOwner.from_id.user_id > 0) {
+                                long ts = mo.messageOwner.edit_date > mo.messageOwner.date ? mo.messageOwner.edit_date : mo.messageOwner.date;
+                                Main.presenceRecord(mo.messageOwner.from_id.user_id, ts);
+                            }
+                        } catch (Throwable t) {}
+                    }
+                };
                 Method target6 = null;
                 Method targetFallback = null;
+                Method targetContent = null;
                 for (Method method : ChatMessageCell.class.getDeclaredMethods()) {
-                    if ("setMessageObject".equals(method.getName())) {
-                        int pc = method.getParameterTypes().length;
+                    String mName = method.getName();
+                    int pc = method.getParameterTypes().length;
+                    if ("setMessageObject".equals(mName)) {
                         if (pc == 6) {
                             target6 = method;
-                            break;
                         } else if (pc >= 4 && targetFallback == null) {
                             targetFallback = method;
                         }
+                    } else if ("setMessageContent".equals(mName) && pc == 6) {
+                        targetContent = method;
                     }
                 }
                 Method target = target6 != null ? target6 : targetFallback;
                 if (target != null) {
                     target.setAccessible(true);
-                    this.hooks.add(XposedBridge.hookMethod(target, new XC_MethodHook() {
-                        @Override
-                        public void afterHookedMethod(XC_MethodHook.MethodHookParam methodHookParam) {
-                            try {
-                                ChatMessageCell cell = (ChatMessageCell) methodHookParam.thisObject;
-                                MessageObject mo = (MessageObject) methodHookParam.args[0];
-                                if (mo == null) mo = cell.getMessageObject();
-                                if (Main.cfg.b("del_show_opacity", true)) {
-                                    boolean isDel = mo != null && isCellDeleted(cell, mo);
-                                    float a = isDel ? delOp() : 1.0f;
-                                    try {
-                                        if (cell.getTransitionAlpha() != a) {
-                                            cell.setTransitionAlpha(a);
-                                        }
-                                    } catch (Throwable ignored) {}
-                                    try {
-                                        if (cell.getAlpha() != a) {
-                                            cell.setAlpha(a);
-                                        }
-                                    } catch (Throwable ignored) {}
-                                }
-                                if ((Main.cfg.b("presence_track", false) || Main.cfg.b("save_last_online", false))
-                                        && mo != null && !mo.isDateObject && !mo.isOutOwner()
-                                        && mo.messageOwner != null && mo.messageOwner.id > 0 && mo.messageOwner.date > 0
-                                        && (mo.messageOwner.from_id instanceof TLRPC.TL_peerUser)
-                                        && mo.messageOwner.from_id.user_id > 0) {
-                                    long ts = mo.messageOwner.edit_date > mo.messageOwner.date ? mo.messageOwner.edit_date : mo.messageOwner.date;
-                                    Main.presenceRecord(mo.messageOwner.from_id.user_id, ts);
-                                }
-                            } catch (Throwable t) {}
-                        }
-                    }));
+                    this.hooks.add(XposedBridge.hookMethod(target, setMsgHook));
+                }
+                if (targetContent != null) {
+                    targetContent.setAccessible(true);
+                    this.hooks.add(XposedBridge.hookMethod(targetContent, setMsgHook));
                 }
             } catch (Exception e) {
                 Main.err("hkSM", e);
@@ -13560,8 +14428,16 @@ private void go() throws Exception {
                 }
 
                 if (Main.cfg.b("del_show_opacity", true)) {
+                    float a = delOp();
                     try {
-                        cell.setAlpha(1.0f);
+                        if (cell.getTransitionAlpha() != a) {
+                            cell.setTransitionAlpha(a);
+                        }
+                    } catch (Throwable ignored) {}
+                    try {
+                        if (cell.getAlpha() != a) {
+                            cell.setAlpha(a);
+                        }
                     } catch (Throwable ignored) {}
                 }
             } catch (Throwable t) {
@@ -17297,6 +18173,7 @@ private void go() throws Exception {
             nflLimitHooked = false;
             schedHooked = false;
             sendReqHooked = false;
+            channelTitleHooked = false;
 
             if (this.sendReqHook != null) {
 
