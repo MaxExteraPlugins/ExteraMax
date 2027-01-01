@@ -130,17 +130,12 @@ import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.NotificationsController;
-import org.telegram.messenger.R;
 import org.telegram.messenger.SendMessagesHelper;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.ConnectionsManager;
-import org.telegram.tgnet.RequestDelegate;
 import org.telegram.tgnet.SerializedData;
 import org.telegram.tgnet.TLObject;
-import org.telegram.tgnet.TLRPC;
-import org.telegram.tgnet.tl.TL_account;
-import org.telegram.tgnet.tl.TL_stars;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenu;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
@@ -441,22 +436,26 @@ public class Main {
             MessagesController mc = MessagesController.getInstance(acc);
             boolean isChannel = false;
             if (did < 0) {
-                TLRPC.Chat ch = mc.getChat(Long.valueOf(-did));
-                if (ch != null && ChatObject.isChannel(ch)) {
+                Object ch = getChatCompat(mc, -did);
+                if (ch != null && chatIsChannel(ch)) {
                     isChannel = true;
                 }
             }
             ArrayList<Integer> ids = new ArrayList<>(1);
             ids.add(Integer.valueOf(mid));
             if (isChannel) {
-                TLRPC.TL_channels_readMessageContents req = new TLRPC.TL_channels_readMessageContents();
-                req.channel = MessagesController.getInputChannel(mc.getChat(Long.valueOf(-did)));
-                req.id = ids;
-                ConnectionsManager.getInstance(acc).sendRequest(req, null);
+                Object req = newInst(CLS_REQ_CH_READ_CONTENTS);
+                if (req != null) {
+                    sf(req, "channel", getInputChannelCompat(getChatCompat(mc, -did)));
+                    sf(req, "id", ids);
+                    sendReqCompat(ConnectionsManager.getInstance(acc), req, null);
+                }
             } else {
-                TLRPC.TL_messages_readMessageContents req = new TLRPC.TL_messages_readMessageContents();
-                req.id = ids;
-                ConnectionsManager.getInstance(acc).sendRequest(req, null);
+                Object req = newInst(CLS_REQ_MSG_READ_CONTENTS);
+                if (req != null) {
+                    sf(req, "id", ids);
+                    sendReqCompat(ConnectionsManager.getInstance(acc), req, null);
+                }
             }
         } catch (Throwable t) {
             err("sendReadContent", new Exception(t));
@@ -802,8 +801,8 @@ public class Main {
             long did = message.getDialogId();
             if (did < 0) {
                 try {
-                    TLRPC.Chat chat = MessagesController.getInstance(message.currentAccount).getChat(Long.valueOf(-did));
-                    if (chat != null && chat.noforwards) return true;
+                    Object chat = getChatCompat(MessagesController.getInstance(message.currentAccount), -did);
+                    if (chat != null && gb(chat, "noforwards", false)) return true;
                 } catch (Throwable t) {}
             }
             return false;
@@ -812,35 +811,35 @@ public class Main {
 
     // ==================== Feature 4: Gif Reuploader ====================
     public static class GifReuploader {
-        public static boolean needsReupload(Object parent, TLRPC.Document document) {
+        public static boolean needsReupload(Object parent, Object document) {
             if (document == null) return false;
-            if (document instanceof TLRPC.TL_documentEncrypted) return true;
+            if (isInst(document, CLS_DOC_ENCRYPTED)) return true;
             MessageObject mo = parent instanceof MessageObject ? (MessageObject) parent : null;
             if (mo != null && ForwardRestrictions.isRestricted(mo)) return true;
             return false;
         }
 
-        public static void reupload(final MessageObject message, final TLRPC.Document document) {
+        public static void reupload(final MessageObject message, final Object document) {
             if (message == null || document == null) return;
             final int account = message.currentAccount;
             AndroidUtilities.runOnUIThread(new Runnable() {
                 @Override
                 public void run() {
                     try {
-                        File file = FileLoader.getInstance(account).getPathToAttach(document, true);
+                        File file = getPathToAttachCompat(FileLoader.getInstance(account), document, true);
                         if (file == null || !file.exists() || file.length() == 0) {
-                            file = FileLoader.getInstance(account).getPathToAttach(document);
+                            file = getPathToAttachCompat(FileLoader.getInstance(account), document);
                         }
                         if (file != null && file.exists() && file.length() > 0) {
                             sendGifToSaved(account, document, file);
                         } else {
-                            FileLoader.getInstance(account).loadFile(document, message, 1, 0);
+                            loadFileDocCompat(FileLoader.getInstance(account), document, message, 1, 0);
                             AndroidUtilities.runOnUIThread(new Runnable() {
                                 int attempts = 0;
                                 @Override
                                 public void run() {
-                                    File f = FileLoader.getInstance(account).getPathToAttach(document, true);
-                                    if (f == null || !f.exists()) f = FileLoader.getInstance(account).getPathToAttach(document);
+                                    File f = getPathToAttachCompat(FileLoader.getInstance(account), document, true);
+                                    if (f == null || !f.exists()) f = getPathToAttachCompat(FileLoader.getInstance(account), document);
                                     if (f != null && f.exists() && f.length() > 0) {
                                         sendGifToSaved(account, document, f);
                                     } else if (++attempts < 30) {
@@ -858,30 +857,33 @@ public class Main {
             });
         }
 
-        private static void sendGifToSaved(final int account, final TLRPC.Document document, final File file) {
+        private static void sendGifToSaved(final int account, final Object document, final File file) {
             try {
                 long selfId = UserConfig.getInstance(account).getClientUserId();
-                TLRPC.TL_document videoDoc = new TLRPC.TL_document();
-                videoDoc.id = 0;
-                videoDoc.date = ConnectionsManager.getInstance(account).getCurrentTime();
-                videoDoc.mime_type = "video/mp4";
-                videoDoc.size = (int) file.length();
-                TLRPC.TL_documentAttributeVideo attr = new TLRPC.TL_documentAttributeVideo();
-                attr.supports_streaming = true;
-                attr.nosound = true;
-                attr.w = 320;
-                attr.h = 320;
-                attr.duration = 1.0;
-                videoDoc.attributes.add(attr);
-                videoDoc.attributes.add(new TLRPC.TL_documentAttributeAnimated());
+                Object videoDoc = newInst(CLS_TL_DOCUMENT);
+                sf(videoDoc, "id", Long.valueOf(0L));
+                sf(videoDoc, "date", Integer.valueOf(ConnectionsManager.getInstance(account).getCurrentTime()));
+                sf(videoDoc, "mime_type", "video/mp4");
+                sf(videoDoc, "size", Long.valueOf(file.length()));
+                Object attr = newInst(CLS_DOC_ATTR_VIDEO);
+                sf(attr, "supports_streaming", Boolean.TRUE);
+                sf(attr, "nosound", Boolean.TRUE);
+                sf(attr, "w", Integer.valueOf(320));
+                sf(attr, "h", Integer.valueOf(320));
+                sf(attr, "duration", Double.valueOf(1.0));
+                ArrayList<Object> attrs = gList(videoDoc, "attributes");
+                if (attrs == null) { attrs = new ArrayList<>(); sf(videoDoc, "attributes", attrs); }
+                if (attr != null) attrs.add(attr);
+                Object anim = newInst(CLS_DOC_ATTR_ANIMATED);
+                if (anim != null) attrs.add(anim);
 
-                SendMessagesHelper.SendMessageParams params = new SendMessagesHelper.SendMessageParams();
-                params.document = videoDoc;
-                params.path = file.getAbsolutePath();
-                params.peer = selfId;
-                SendMessagesHelper.getInstance(account).sendMessage(params);
+                Object params = newInst(CLS_SEND_MSG_PARAMS);
+                sf(params, "document", videoDoc);
+                sf(params, "path", file.getAbsolutePath());
+                sf(params, "peer", Long.valueOf(selfId));
+                sendMessageParamsCompat(account, params);
 
-                org.telegram.messenger.MediaDataController.getInstance(account).addRecentGif(document, (int) (System.currentTimeMillis() / 1000), true);
+                addRecentGifCompat(account, document, (int) (System.currentTimeMillis() / 1000), true);
                 showSuccessBulletin(tr("GIF сохранён в Избранное!","GIF saved to Saved Messages!"));
             } catch (Throwable t) {
                 Main.err("sendGifToSaved", new Exception(t));
@@ -914,9 +916,9 @@ public class Main {
         }
     }
 
-    public static final String VERSION = "1.2.77";
+    public static final String VERSION = "1.2.80";
 
-    public static final int VERSION_CODE = 197;
+    public static final int VERSION_CODE = 201;
 
     private static final ConcurrentHashMap<Long, String> channelLastTitle = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Long, java.util.concurrent.CopyOnWriteArrayList<String[]>> channelRenameHistory = new ConcurrentHashMap<>();
@@ -1015,10 +1017,10 @@ public class Main {
         private final ArrayList<String[]> items = new ArrayList<>();
         private RecyclerView.Adapter adapter;
 
-        private TLRPC.Chat findChat(long cid) {
+        private Object findChat(long cid) {
             try {
                 MessagesController mc = MessagesController.getInstance(getCurrentAccount());
-                return mc != null ? mc.getChat(Long.valueOf(cid)) : null;
+                return mc != null ? getChatCompat(mc, cid) : null;
             } catch (Throwable ignored) {}
             return null;
         }
@@ -1046,7 +1048,7 @@ public class Main {
                         try { cid = Long.parseLong(r[0]); } catch (Throwable ignored) {}
                         if (rowAcc == acc) {
                             filtered.add(r);
-                        } else if (rowAcc == -1 && mc != null && mc.getChat(Long.valueOf(cid)) != null) {
+                        } else if (rowAcc == -1 && mc != null && getChatCompat(mc, cid) != null) {
                             filtered.add(r);
                         }
                     }
@@ -1075,10 +1077,10 @@ public class Main {
         @Override
         public View createView(Context context) {
             final boolean ru = isRu();
-            actionBar.setBackButtonImage(R.drawable.ic_ab_back);
+            actionBar.setBackButtonImage(resDrawable("ic_ab_back"));
             actionBar.setAllowOverlayTitle(true);
             actionBar.setTitle(ru ? "История названий каналов" : "Channel rename history");
-            clearItem = actionBar.createMenu().addItem(1, R.drawable.msg_delete);
+            clearItem = actionBar.createMenu().addItem(1, resDrawable("msg_delete"));
             clearItem.setContentDescription(ru ? "Очистить" : "Clear");
             clearItem.setVisibility(View.GONE);
             actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
@@ -1218,8 +1220,9 @@ public class Main {
                     String oldTitle = r[1] != null ? r[1] : "";
                     String newTitle = r[2] != null ? r[2] : "";
 
-                    TLRPC.Chat ch = findChat(cid);
-                    String curName = (ch != null && ch.title != null && !ch.title.isEmpty()) ? ch.title : newTitle;
+                    Object ch = findChat(cid);
+                    String chTitle = ch != null ? gs(ch, "title") : null;
+                    String curName = (chTitle != null && !chTitle.isEmpty()) ? chTitle : newTitle;
 
                     BackupImageView avatar = holder.itemView.findViewWithTag("av");
                     TextView titleView = holder.itemView.findViewWithTag("ti");
@@ -1229,8 +1232,8 @@ public class Main {
 
                     org.telegram.ui.Components.AvatarDrawable ad = new org.telegram.ui.Components.AvatarDrawable();
                     if (ch != null) {
-                        ad.setInfo(ch);
-                        avatar.setForUserOrChat(ch, ad);
+                        setAvatarInfoCompat(ad, ch);
+                        if (ch instanceof TLObject) avatar.setForUserOrChat((TLObject) ch, ad);
                     } else {
                         ad.setInfo(cid, curName, null);
                         avatar.setImageDrawable(ad);
@@ -1763,19 +1766,21 @@ public class Main {
             final Set<Long> dialogIds = new LinkedHashSet<>();
 
             try {
-                ArrayList<TLRPC.Dialog> d0 = mc.getDialogs(0);
+                ArrayList<?> d0 = mc.getDialogs(0);
                 if (d0 != null) {
-                    for (TLRPC.Dialog d : d0) {
-                        if (d != null && d.id != 0) dialogIds.add(d.id);
+                    for (Object d : d0) {
+                        long id = d != null ? gl(d, "id", 0L) : 0L;
+                        if (id != 0) dialogIds.add(id);
                     }
                 }
             } catch (Throwable ignored) {}
 
             try {
-                ArrayList<TLRPC.Dialog> d1 = mc.getDialogs(1);
+                ArrayList<?> d1 = mc.getDialogs(1);
                 if (d1 != null) {
-                    for (TLRPC.Dialog d : d1) {
-                        if (d != null && d.id != 0) dialogIds.add(d.id);
+                    for (Object d : d1) {
+                        long id = d != null ? gl(d, "id", 0L) : 0L;
+                        if (id != 0) dialogIds.add(id);
                     }
                 }
             } catch (Throwable ignored) {}
@@ -1786,9 +1791,9 @@ public class Main {
                 ArrayList all = (ArrayList) fAll.get(mc);
                 if (all != null) {
                     for (Object o : all) {
-                        if (o instanceof TLRPC.Dialog) {
-                            TLRPC.Dialog d = (TLRPC.Dialog) o;
-                            if (d != null && d.id != 0) dialogIds.add(d.id);
+                        if (isInst(o, CLS_DIALOG)) {
+                            long id = gl(o, "id", 0L);
+                            if (id != 0) dialogIds.add(id);
                         }
                     }
                 }
@@ -1810,7 +1815,7 @@ public class Main {
 
             for (final Long didObj : dialogIds) {
                 final long did = didObj;
-                TLRPC.InputPeer peer = mc.getInputPeer(did);
+                Object peer = getInputPeerCompat(mc, did);
                 if (peer == null) {
                     if (pending.decrementAndGet() == 0) {
                         finishSyncAll(account, openCa, onDone);
@@ -1818,22 +1823,22 @@ public class Main {
                     continue;
                 }
 
-                TLRPC.TL_messages_getHistory req = new TLRPC.TL_messages_getHistory();
-                req.peer = peer;
-                req.limit = 50;
-                req.offset_id = 0;
+                Object req = newInst(CLS_REQ_MSG_GET_HISTORY);
+                sf(req, "peer", peer);
+                sf(req, "limit", Integer.valueOf(50));
+                sf(req, "offset_id", Integer.valueOf(0));
 
-                cm.sendRequest(req, new RequestDelegate() {
+                sendReqCompat(cm, req, new RespCb() {
                     @Override
-                    public void run(final TLObject response, final TLRPC.TL_error error) {
+                    public void run(final Object response, final Object error) {
                         try {
-                            if (response instanceof TLRPC.messages_Messages) {
-                                TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
-                                if (res.messages != null && !res.messages.isEmpty()) {
-                                    for (TLRPC.Message m : res.messages) {
-                                        if (m != null) m.dialog_id = did;
+                            if (isInst(response, CLS_MESSAGES_MESSAGES)) {
+                                final ArrayList<Object> msgs = gList(response, "messages");
+                                if (msgs != null && !msgs.isEmpty()) {
+                                    for (Object m : msgs) {
+                                        if (m != null) sf(m, "dialog_id", Long.valueOf(did));
                                     }
-                                    MessagesStorage.getInstance(account).putMessages(res.messages, false, true, false, 0, false, 0, 0);
+                                    putMessagesCompat(account, msgs, false, true, false, 0, false, 0, 0);
 
                                     if (openCa != null && openCa.getDialogId() == did) {
                                         AndroidUtilities.runOnUIThread(new Runnable() {
@@ -1841,9 +1846,10 @@ public class Main {
                                             public void run() {
                                                 try {
                                                     ArrayList<MessageObject> newObjects = new ArrayList<>();
-                                                    for (TLRPC.Message m : res.messages) {
+                                                    for (Object m : msgs) {
                                                         if (m != null) {
-                                                            newObjects.add(new MessageObject(account, m, false, false));
+                                                            MessageObject nmo = newMessageObjectCompat(account, m, false, false);
+                                                            if (nmo != null) newObjects.add(nmo);
                                                         }
                                                     }
                                                     if (openCa.messages != null) {
@@ -1853,7 +1859,7 @@ public class Main {
                                                                 MessageObject cur = openCa.messages.get(i);
                                                                 if (cur != null && cur.getId() == newMo.getId()) {
                                                                     cur.deleted = false;
-                                                                    cur.messageOwner = newMo.messageOwner;
+                                                                    setMessageOwnerCompat(cur, getMessageOwnerCompat(newMo));
                                                                     found = true;
                                                                     break;
                                                                 }
@@ -1909,28 +1915,29 @@ public class Main {
             final long did = ca.getDialogId();
             if (did == 0) return;
             final int account = ca.getCurrentAccount();
-            TLRPC.TL_messages_getHistory req = new TLRPC.TL_messages_getHistory();
-            req.peer = MessagesController.getInstance(account).getInputPeer(did);
-            req.limit = 100;
-            req.offset_id = 0;
-            ConnectionsManager.getInstance(account).sendRequest(req, new RequestDelegate() {
+            Object req = newInst(CLS_REQ_MSG_GET_HISTORY);
+            sf(req, "peer", getInputPeerCompat(MessagesController.getInstance(account), did));
+            sf(req, "limit", Integer.valueOf(100));
+            sf(req, "offset_id", Integer.valueOf(0));
+            sendReqCompat(ConnectionsManager.getInstance(account), req, new RespCb() {
                 @Override
-                public void run(final TLObject response, final TLRPC.TL_error error) {
+                public void run(final Object response, final Object error) {
                     AndroidUtilities.runOnUIThread(new Runnable() {
                         @Override
                         public void run() {
                             try {
-                                if (response instanceof TLRPC.messages_Messages) {
-                                    TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
-                                    if (res.messages != null && !res.messages.isEmpty()) {
-                                        for (TLRPC.Message m : res.messages) {
-                                            if (m != null) m.dialog_id = did;
+                                if (isInst(response, CLS_MESSAGES_MESSAGES)) {
+                                    ArrayList<Object> msgs = gList(response, "messages");
+                                    if (msgs != null && !msgs.isEmpty()) {
+                                        for (Object m : msgs) {
+                                            if (m != null) sf(m, "dialog_id", Long.valueOf(did));
                                         }
-                                        MessagesStorage.getInstance(account).putMessages(res.messages, false, true, false, 0, false, 0, 0);
+                                        putMessagesCompat(account, msgs, false, true, false, 0, false, 0, 0);
                                         ArrayList<MessageObject> newObjects = new ArrayList<>();
-                                        for (TLRPC.Message m : res.messages) {
+                                        for (Object m : msgs) {
                                             if (m != null) {
-                                                newObjects.add(new MessageObject(account, m, false, false));
+                                                MessageObject nmo = newMessageObjectCompat(account, m, false, false);
+                                                if (nmo != null) newObjects.add(nmo);
                                             }
                                         }
                                         if (ca.messages != null) {
@@ -1940,7 +1947,7 @@ public class Main {
                                                     MessageObject cur = ca.messages.get(i);
                                                     if (cur != null && cur.getId() == newMo.getId()) {
                                                         cur.deleted = false;
-                                                        cur.messageOwner = newMo.messageOwner;
+                                                        setMessageOwnerCompat(cur, getMessageOwnerCompat(newMo));
                                                         found = true;
                                                         break;
                                                     }
@@ -2189,24 +2196,32 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
     // ==================== Shared utilities (canonical logic, used by Python side) ====================
 
-    public static long peerDid(TLRPC.Message msg) {
-        if (msg == null || msg.peer_id == null) return 0L;
+    public static long peerDid(Object msg) {
+        Object p = msg != null ? gf(msg, "peer_id") : null;
+        if (p == null) return 0L;
         try {
-            if (msg.peer_id.user_id != 0) return msg.peer_id.user_id;
-            if (msg.peer_id.chat_id != 0) return -msg.peer_id.chat_id;
-            if (msg.peer_id.channel_id != 0) return -msg.peer_id.channel_id;
+            long uid = gl(p, "user_id", 0L);
+            if (uid != 0) return uid;
+            long cid = gl(p, "chat_id", 0L);
+            if (cid != 0) return -cid;
+            long chid = gl(p, "channel_id", 0L);
+            if (chid != 0) return -chid;
         } catch (Throwable t) {
         }
         return 0L;
     }
 
-    public static String mediaHash(TLRPC.Message msg) {
-        if (msg == null || msg.media == null) return null;
+    public static String mediaHash(Object msg) {
+        Object media = msg != null ? gf(msg, "media") : null;
+        if (media == null) return null;
         try {
-            if (msg.media.photo != null) return "photo_" + msg.media.photo.id;
-            if (msg.media.document != null) return "doc_" + msg.media.document.id;
-            if (msg.media.webpage != null) return "web_" + msg.media.webpage.id;
-            return "media_" + msg.media.getClass().getSimpleName();
+            Object photo = gf(media, "photo");
+            if (photo != null) return "photo_" + gl(photo, "id", 0L);
+            Object doc = gf(media, "document");
+            if (doc != null) return "doc_" + gl(doc, "id", 0L);
+            Object web = gf(media, "webpage");
+            if (web != null) return "web_" + gl(web, "id", 0L);
+            return "media_" + media.getClass().getSimpleName();
         } catch (Throwable t) {
             return null;
         }
@@ -2242,11 +2257,12 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
         return String.format(Locale.US, "%.1f MB", size / (1024.0 * 1024.0));
     }
 
-    public static String encodeMessageB64(TLRPC.Message msg) {
-        if (msg == null) return null;
+    public static String encodeMessageB64(Object msg) {
+        if (!(msg instanceof TLObject)) return null;
         try {
-            SerializedData sd = new SerializedData(msg.getObjectSize());
-            msg.serializeToStream(sd);
+            TLObject tl = (TLObject) msg;
+            SerializedData sd = new SerializedData(tl.getObjectSize());
+            tl.serializeToStream(sd);
             byte[] data = sd.toByteArray();
             sd.cleanup();
             return Base64.encodeToString(data, Base64.NO_WRAP);
@@ -2255,14 +2271,14 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
         }
     }
 
-    public static TLRPC.Message decodeMessageB64(String raw) {
+    public static TLObject decodeMessageB64(String raw) {
         if (raw == null || raw.isEmpty()) return null;
         try {
             byte[] data = Base64.decode(raw, Base64.NO_WRAP);
             SerializedData sd = new SerializedData(data);
-            TLRPC.Message m = TLRPC.Message.TLdeserialize(sd, sd.readInt32(false), false);
+            Object m = deserializeMsgCompat(sd, sd.readInt32(false));
             sd.cleanup();
-            return m;
+            return m instanceof TLObject ? (TLObject) m : null;
         } catch (Throwable t) {
             return null;
         }
@@ -2323,7 +2339,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                     String dataB64 = obj.optString("data", "");
 
-                    TLRPC.Message m = null;
+                    TLObject m = null;
 
                     if (!dataB64.isEmpty()) {
 
@@ -2587,7 +2603,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         try {
 
-            Field f = R.drawable.class.getField("msg_delete_filled");
+            Field f = CLS_R_DRAWABLE.getField("msg_delete_filled");
 
             int id = f.getInt(null);
 
@@ -2611,7 +2627,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         try {
 
-            Field f = R.drawable.class.getField("msg_delete");
+            Field f = CLS_R_DRAWABLE.getField("msg_delete");
 
             int id = f.getInt(null);
 
@@ -2635,7 +2651,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         try {
 
-            Drawable d = ContextCompat.getDrawable(context, R.drawable.msg_delete_filled);
+            Drawable d = ContextCompat.getDrawable(context, resDrawable("msg_delete_filled"));
 
             if (d != null) {
 
@@ -2651,7 +2667,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         try {
 
-            Drawable d = ContextCompat.getDrawable(context, R.drawable.msg_delete);
+            Drawable d = ContextCompat.getDrawable(context, resDrawable("msg_delete"));
 
             if (d != null) {
 
@@ -2714,11 +2730,11 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         try {
 
-            TL_account.updateStatus updatestatus = new TL_account.updateStatus();
-
-            updatestatus.offline = true;
-
-            sendTL(updatestatus);
+            Object updatestatus = newInst(CLS_REQ_ACC_UPDATE_STATUS);
+            if (updatestatus instanceof TLObject) {
+                sf(updatestatus, "offline", Boolean.TRUE);
+                sendTL((TLObject) updatestatus);
+            }
 
             lastOffline = System.currentTimeMillis();
 
@@ -2738,15 +2754,17 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         }
 
-        if (obj instanceof TLRPC.User) {
+        if (isInst(obj, CLS_USER)) {
 
-            TLRPC.User u = (TLRPC.User) obj;
+            Object u = obj;
 
-            u.premium = z;
+            sf(u, "premium", Boolean.valueOf(z));
 
-            u.flags = z ? (u.flags | 536870912) : (u.flags & (-536870913));
+            int fl = gi(u, "flags", 0);
+            sf(u, "flags", Integer.valueOf(z ? (fl | 536870912) : (fl & (-536870913))));
 
-            u.flags2 = z ? (u.flags2 | 1) : (u.flags2 & (-2));
+            int fl2 = gi(u, "flags2", 0);
+            sf(u, "flags2", Integer.valueOf(z ? (fl2 | 1) : (fl2 & (-2))));
 
             if (z) {
 
@@ -2915,8 +2933,8 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                 UserConfig uc = UserConfig.getInstance(i);
                 if (uc != null && uc.isClientActivated()) {
                     long uid = uc.getClientUserId();
-                    TLRPC.User cu = uc.getCurrentUser();
-                    if (cu != null && cu.premium && !fakedPremiumUsers.contains(Long.valueOf(uid))) {
+                    Object cu = getCurrentUserCompat(uc);
+                    if (cu != null && gb(cu, "premium", false) && !fakedPremiumUsers.contains(Long.valueOf(uid))) {
                         realPremiumUsers.add(Long.valueOf(uid));
                     }
                 }
@@ -2936,11 +2954,11 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                     long clientUserId = userConfig.getClientUserId();
 
-                    TLRPC.User currentUser = userConfig.getCurrentUser();
+                    Object currentUser = getCurrentUserCompat(userConfig);
 
                     if (currentUser != null) {
 
-                        if (currentUser.premium && !fakedPremiumUsers.contains(Long.valueOf(clientUserId))) {
+                        if (gb(currentUser, "premium", false) && !fakedPremiumUsers.contains(Long.valueOf(clientUserId))) {
 
                             realPremiumUsers.add(Long.valueOf(clientUserId));
 
@@ -2956,7 +2974,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                     try {
 
-                        TLRPC.User user = MessagesController.getInstance(i).getUser(Long.valueOf(clientUserId));
+                        Object user = getUserCompat(MessagesController.getInstance(i), clientUserId);
 
                         if (user != null) {
 
@@ -3012,7 +3030,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                 try {
 
-                    TLRPC.User currentUser = userConfig.getCurrentUser();
+                    Object currentUser = getCurrentUserCompat(userConfig);
 
                     if (currentUser != null) {
 
@@ -3118,7 +3136,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         try {
 
-            ConnectionsManager.getInstance(UserConfig.selectedAccount).sendRequest(tLObject, null);
+            sendReqCompat(ConnectionsManager.getInstance(UserConfig.selectedAccount), tLObject, null);
 
         } catch (Throwable e) {
 
@@ -3316,7 +3334,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
     public static void sendRead(long j, int i) {
 
-        TLRPC.Chat chat;
+        Object chat;
 
         try {
 
@@ -3330,15 +3348,19 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             pendingReadDialogs.put(Long.valueOf(j), Integer.valueOf(i));
 
-            if (j < 0 && (chat = messagesController.getChat(Long.valueOf(-j))) != null && ChatObject.isChannel(chat)) {
+            if (j < 0 && (chat = getChatCompat(messagesController, -j)) != null && chatIsChannel(chat)) {
 
-                TLRPC.TL_channels_readHistory tL_channels_readHistory = new TLRPC.TL_channels_readHistory();
+                Object tL_channels_readHistory = newInst(CLS_REQ_CH_READ_HISTORY);
 
-                tL_channels_readHistory.channel = MessagesController.getInputChannel(chat);
+                if (tL_channels_readHistory instanceof TLObject) {
 
-                tL_channels_readHistory.max_id = i;
+                    sf(tL_channels_readHistory, "channel", getInputChannelCompat(chat));
 
-                sendTL(tL_channels_readHistory);
+                    sf(tL_channels_readHistory, "max_id", Integer.valueOf(i));
+
+                    sendTL((TLObject) tL_channels_readHistory);
+
+                }
 
                 return;
 
@@ -3348,7 +3370,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             if (newReadHistory != null) {
 
-                sf(newReadHistory, "peer", messagesController.getInputPeer(j));
+                sf(newReadHistory, "peer", getInputPeerCompat(messagesController, j));
 
                 sf(newReadHistory, "max_id", Integer.valueOf(i));
 
@@ -3365,23 +3387,8 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
     }
 
     private static TLObject newReadHistory() {
-
-        String[] strArr = {"org.telegram.tgnet.TLRPC$TL_messages_readHistory", "org.telegram.tgnet.tl.TL_messages$TL_messages_readHistory"};
-
-        for (int i = 0; i < 2; i++) {
-
-            try {
-
-                return (TLObject) Class.forName(strArr[i]).newInstance();
-
-            } catch (Exception e) {
-
-            }
-
-        }
-
-        return null;
-
+        Object o = newInst(CLS_REQ_MSG_READ_HISTORY);
+        return o instanceof TLObject ? (TLObject) o : null;
     }
 
     public static void refreshCells() {
@@ -3657,7 +3664,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
     private static void revertPremium() {
 
-        TLRPC.User currentUser;
+        Object currentUser;
 
         for (int i = 0; i < 16; i++) {
 
@@ -3675,7 +3682,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                     }
 
-                    if ((currentUser = userConfig.getCurrentUser()) != null) {
+                    if ((currentUser = getCurrentUserCompat(userConfig)) != null) {
 
                         setPremium(currentUser, false);
 
@@ -3683,7 +3690,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                     try {
 
-                        TLRPC.User user = MessagesController.getInstance(i).getUser(Long.valueOf(clientUserId));
+                        Object user = getUserCompat(MessagesController.getInstance(i), clientUserId);
 
                         if (user != null) {
 
@@ -3735,9 +3742,9 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         try {
 
-            TLRPC.User user = MessagesController.getInstance(UserConfig.selectedAccount).getUser(Long.valueOf(dialogId));
+            Object user = getUserCompat(MessagesController.getInstance(UserConfig.selectedAccount), dialogId);
 
-            return user != null && user.bot;
+            return user != null && gb(user, "bot", false);
 
         } catch (Exception e) {
 
@@ -3802,10 +3809,10 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
         public final int mid;
         public final int count;
         public final long lastDate;
-        public final TLRPC.Message lastMsg;
+        public final TLObject lastMsg;
         public final String prevText;
 
-        public EditedSummary(long did, int mid, int count, long lastDate, TLRPC.Message lastMsg, String prevText) {
+        public EditedSummary(long did, int mid, int count, long lastDate, TLObject lastMsg, String prevText) {
             this.did = did;
             this.mid = mid;
             this.count = count;
@@ -3817,8 +3824,8 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
     public static class EditedMessagesFragment extends BaseFragment {
         private long did;
-        private TLRPC.User currentUser;
-        private TLRPC.Chat currentChat;
+        private Object currentUser;
+        private Object currentChat;
         private SizeNotifierFrameLayout contentView;
         private RecyclerListView chatListView;
         private TextView emptyView;
@@ -3850,23 +3857,25 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
             if (this.did != 0) {
                 MessagesController mc = MessagesController.getInstance(getCurrentAccount());
                 if (this.did > 0) {
-                    currentUser = mc.getUser(Long.valueOf(this.did));
+                    currentUser = getUserCompat(mc, this.did);
                 } else {
-                    currentChat = mc.getChat(Long.valueOf(-this.did));
+                    currentChat = getChatCompat(mc, -this.did);
                 }
             }
             return super.onFragmentCreate();
         }
 
         private MessageObject createHeaderObj(String title, int date) {
-            TLRPC.TL_message dateMsg = new TLRPC.TL_message();
-            dateMsg.message = title;
-            dateMsg.id = 0;
-            dateMsg.date = date;
-            MessageObject dateObject = new MessageObject(getCurrentAccount(), dateMsg, false, false);
-            dateObject.type = 10;
-            dateObject.contentType = 1;
-            dateObject.isDateObject = true;
+            Object dateMsg = newInst(CLS_TL_MESSAGE);
+            sf(dateMsg, "message", title);
+            sf(dateMsg, "id", Integer.valueOf(0));
+            sf(dateMsg, "date", Integer.valueOf(date));
+            MessageObject dateObject = newMessageObjectCompat(getCurrentAccount(), dateMsg, false, false);
+            if (dateObject != null) {
+                dateObject.type = 10;
+                setDateContentType(dateObject);
+                dateObject.isDateObject = true;
+            }
             return dateObject;
         }
 
@@ -3892,8 +3901,8 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                         if (id == -1) finishFragment();
                     }
                 });
-                String titleText = currentChat != null ? currentChat.title
-                        : (currentUser != null ? ContactsController.formatName(currentUser.first_name, currentUser.last_name)
+                String titleText = currentChat != null ? gs(currentChat, "title")
+                        : (currentUser != null ? ContactsController.formatName(gs(currentUser, "first_name"), gs(currentUser, "last_name"))
                         : Main.tr("Изменённые сообщения", "Edited messages"));
                 actionBar.setTitle(titleText);
                 actionBar.setSubtitle(Main.tr("Изменённые сообщения", "Edited messages"));
@@ -3990,14 +3999,15 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                         if (sec > 0) {
                             header = header + " · " + df.format(new Date(((long) sec) * 1000L));
                         }
-                        MessageObject mo = new MessageObject(acc, es.lastMsg, false, false);
-                        String curText = es.lastMsg.message != null ? es.lastMsg.message : "";
+                        MessageObject mo = newMessageObjectCompat(acc, es.lastMsg, false, false);
+                        String curTextRaw = gs(es.lastMsg, "message");
+                        String curText = curTextRaw != null ? curTextRaw : "";
                         if (!es.prevText.isEmpty() && !es.prevText.equals(curText) && (mo.caption == null || TextUtils.isEmpty(mo.caption))) {
                             try {
                                 SpannableStringBuilder diff = HistoryAdapter.buildDiffSpannable(es.prevText, curText);
                                 if (diff != null) {
                                     mo.messageText = diff;
-                                    mo.generateLayout(null);
+                                    generateLayoutCompat(mo);
                                 }
                             } catch (Throwable ignored) {}
                         }
@@ -4096,21 +4106,24 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                     try {
 
-                        TLRPC.Peer peer = messageObject.messageOwner.from_id;
+                        Object peer = gf(getMessageOwnerCompat(messageObject), "from_id");
 
                         if (peer != null) {
 
-                            if (peer.user_id != 0) {
+                            long pUid = gl(peer, "user_id", 0L);
+                            long pCid = gl(peer, "chat_id", 0L);
+                            long pChid = gl(peer, "channel_id", 0L);
+                            if (pUid != 0) {
 
-                                j = peer.user_id;
+                                j = pUid;
 
-                            } else if (peer.chat_id != 0) {
+                            } else if (pCid != 0) {
 
-                                j = -peer.chat_id;
+                                j = -pCid;
 
-                            } else if (peer.channel_id != 0) {
+                            } else if (pChid != 0) {
 
-                                j = -peer.channel_id;
+                                j = -pChid;
 
                             }
 
@@ -4248,7 +4261,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
     
 
-    public static String userNameOf(TLRPC.User user) {
+    public static String userNameOf(Object user) {
 
         if (user == null) {
 
@@ -4258,13 +4271,15 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         StringBuilder sb = new StringBuilder();
 
-        if (user.first_name != null) {
+        String fn = gs(user, "first_name");
+        if (fn != null) {
 
-            sb.append(user.first_name);
+            sb.append(fn);
 
         }
 
-        if (user.last_name != null) {
+        String ln = gs(user, "last_name");
+        if (ln != null) {
 
             if (sb.length() > 0) {
 
@@ -4272,7 +4287,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             }
 
-            sb.append(user.last_name);
+            sb.append(ln);
 
         }
 
@@ -4330,9 +4345,9 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             if (SystemClock.elapsedRealtime() - loadElapsedMs > 10000L) {
 
-                TLRPC.Message stored = MessagesStorage.getInstance(currentAccount).getMessage(did, mid);
+                Object stored = MessagesStorage.getInstance(currentAccount).getMessage(did, mid);
 
-                if (stored != null) return new MessageObject(currentAccount, stored, false, false);
+                if (stored != null) return newMessageObjectCompat(currentAccount, stored, false, false);
 
             }
 
@@ -4360,32 +4375,11 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
     }
 
-    public static long getDialogIdFromMessage(TLRPC.Message msg) {
-
+    public static long getDialogIdFromMessage(Object msg) {
         if (msg == null) return 0L;
-
-        if (msg.dialog_id != 0) return msg.dialog_id;
-
-        try {
-
-            return MessageObject.getDialogId(msg);
-
-        } catch (Throwable t) {
-
-            if (msg.peer_id != null) {
-
-                if (msg.peer_id.user_id != 0) return msg.peer_id.user_id;
-
-                if (msg.peer_id.chat_id != 0) return -msg.peer_id.chat_id;
-
-                if (msg.peer_id.channel_id != 0) return -msg.peer_id.channel_id;
-
-            }
-
-            return 0L;
-
-        }
-
+        long d = gl(msg, "dialog_id", 0L);
+        if (d != 0) return d;
+        return msgGetDialogIdCompat(msg);
     }
 
     public static int resolveAccount(Object source) {
@@ -4414,34 +4408,34 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         try {
 
-            if (updatesObj instanceof TLRPC.Updates) {
+            if (isInst(updatesObj, CLS_UPDATES)) {
 
-                TLRPC.Updates u = (TLRPC.Updates) updatesObj;
+                ArrayList<Object> upds = gList(updatesObj, "updates");
 
-                if (u.updates != null) {
+                if (upds != null) {
 
-                    int sz = u.updates.size();
+                    int sz = upds.size();
                     int start = sz > 200 ? sz - 100 : 0;
 
                     for (int i = start; i < sz; i++) {
 
-                        checkAndSaveEdit(u.updates.get(i), currentAccount);
+                        checkAndSaveEdit(upds.get(i), currentAccount);
 
                     }
 
                 }
 
-            } else if (updatesObj instanceof TLRPC.Update) {
+            } else if (isInst(updatesObj, CLS_UPDATE)) {
 
-                checkAndSaveEdit((TLRPC.Update) updatesObj, currentAccount);
+                checkAndSaveEdit(updatesObj, currentAccount);
 
             } else {
 
                 Object singleUpd = gf(updatesObj, "update");
 
-                if (singleUpd instanceof TLRPC.Update) {
+                if (isInst(singleUpd, CLS_UPDATE)) {
 
-                    checkAndSaveEdit((TLRPC.Update) singleUpd, currentAccount);
+                    checkAndSaveEdit(singleUpd, currentAccount);
 
                 }
 
@@ -4457,9 +4451,9 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                         Object item = list.get(i);
 
-                        if (item instanceof TLRPC.Update) {
+                        if (isInst(item, CLS_UPDATE)) {
 
-                            checkAndSaveEdit((TLRPC.Update) item, currentAccount);
+                            checkAndSaveEdit(item, currentAccount);
 
                         }
 
@@ -4473,6 +4467,700 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         }
 
+    }
+
+    // ==================== Cross-version TL / Resource / ChatItemType compat ====================
+    private static final Class<?> CLS_USER = resolveClass("org.telegram.tlgen.TLGen_User", "org.telegram.tgnet.TLRPC$User");
+    private static final Class<?> CLS_CHAT = resolveClass("org.telegram.tlgen.TLGen_Chat", "org.telegram.tgnet.TLRPC$Chat");
+    private static final Class<?> CLS_PEER = resolveClass("org.telegram.tlgen.TLGen_Peer", "org.telegram.tgnet.TLRPC$Peer");
+    private static final Class<?> CLS_PEER_USER = resolveClass("org.telegram.tlgen.TLGen_Peer_peerUser", "org.telegram.tgnet.TLRPC$TL_peerUser");
+    private static final Class<?> CLS_PEER_CHAT = resolveClass("org.telegram.tlgen.TLGen_Peer_peerChat", "org.telegram.tgnet.TLRPC$TL_peerChat");
+    private static final Class<?> CLS_PEER_CHANNEL = resolveClass("org.telegram.tlgen.TLGen_Peer_peerChannel", "org.telegram.tgnet.TLRPC$TL_peerChannel");
+    private static final Class<?> CLS_INPUT_PEER_USER = resolveClass("org.telegram.tlgen.TLGen_InputPeer_inputPeerUser", "org.telegram.tgnet.TLRPC$TL_inputPeerUser");
+    private static final Class<?> CLS_INPUT_PEER_CHAT = resolveClass("org.telegram.tlgen.TLGen_InputPeer_inputPeerChat", "org.telegram.tgnet.TLRPC$TL_inputPeerChat");
+    private static final Class<?> CLS_INPUT_PEER_CHANNEL = resolveClass("org.telegram.tlgen.TLGen_InputPeer_inputPeerChannel", "org.telegram.tgnet.TLRPC$TL_inputPeerChannel");
+    private static final Class<?> CLS_INPUT_PEER_USER_FROM_MSG = resolveClass("org.telegram.tlgen.TLGen_InputPeer_inputPeerUserFromMessage", "org.telegram.tgnet.TLRPC$TL_inputPeerUserFromMessage");
+    private static final Class<?> CLS_INPUT_PEER_CHANNEL_FROM_MSG = resolveClass("org.telegram.tlgen.TLGen_InputPeer_inputPeerChannelFromMessage", "org.telegram.tgnet.TLRPC$TL_inputPeerChannelFromMessage");
+    private static final Class<?> CLS_DIALOG = resolveClass("org.telegram.tlgen.TLGen_Dialog", "org.telegram.tgnet.TLRPC$Dialog");
+    private static final Class<?> CLS_MESSAGES_MESSAGES = resolveClass("org.telegram.tlgen.TLGen_messages_Messages", "org.telegram.tgnet.TLRPC$messages_Messages");
+    private static final Class<?> CLS_UPDATES = resolveClass("org.telegram.tlgen.TLGen_Updates", "org.telegram.tgnet.TLRPC$Updates");
+    private static final Class<?> CLS_UPDATE = resolveClass("org.telegram.tlgen.TLGen_Update", "org.telegram.tgnet.TLRPC$Update");
+    private static final Class<?> CLS_USER_STATUS = resolveClass("org.telegram.tlgen.TLGen_UserStatus", "org.telegram.tgnet.TLRPC$UserStatus");
+    private static final Class<?> CLS_STATUS_ONLINE = resolveClass("org.telegram.tlgen.TLGen_UserStatus_userStatusOnline", "org.telegram.tgnet.TLRPC$TL_userStatusOnline");
+    private static final Class<?> CLS_STATUS_OFFLINE = resolveClass("org.telegram.tlgen.TLGen_UserStatus_userStatusOffline", "org.telegram.tgnet.TLRPC$TL_userStatusOffline");
+    private static final Class<?> CLS_STATUS_RECENTLY = resolveClass("org.telegram.tlgen.TLGen_UserStatus_userStatusRecently", "org.telegram.tgnet.TLRPC$TL_userStatusRecently");
+    private static final Class<?> CLS_STATUS_LAST_WEEK = resolveClass("org.telegram.tlgen.TLGen_UserStatus_userStatusLastWeek", "org.telegram.tgnet.TLRPC$TL_userStatusLastWeek");
+    private static final Class<?> CLS_STATUS_LAST_MONTH = resolveClass("org.telegram.tlgen.TLGen_UserStatus_userStatusLastMonth", "org.telegram.tgnet.TLRPC$TL_userStatusLastMonth");
+    private static final Class<?> CLS_STATUS_EMPTY = resolveClass("org.telegram.tlgen.TLGen_UserStatus_userStatusEmpty", "org.telegram.tgnet.TLRPC$TL_userStatusEmpty");
+    private static final Class<?> CLS_OUTBOX_READ_DATE = resolveClass("org.telegram.tlgen.TLGen_OutboxReadDate", "org.telegram.tgnet.TLRPC$TL_outboxReadDate");
+    private static final Class<?> CLS_MESSAGE = resolveClass("org.telegram.tgnet.TLRPC$Message", "org.telegram.tlgen.TLGen_Message");
+    private static final Class<?> CLS_TL_MESSAGE = resolveClass("org.telegram.tgnet.TLRPC$TL_message", "org.telegram.tlgen.TLGen_Message_message");
+    private static final Class<?> CLS_MESSAGE_EMPTY = resolveClass("org.telegram.tgnet.TLRPC$TL_messageEmpty", "org.telegram.tlgen.TLGen_Message_messageEmpty");
+    private static final Class<?> CLS_MESSAGE_MEDIA_EMPTY = resolveClass("org.telegram.tgnet.TLRPC$TL_messageMediaEmpty", "org.telegram.tlgen.TLGen_MessageMedia_messageMediaEmpty");
+    private static final Class<?> CLS_MESSAGE_REPLY_HEADER = resolveClass("org.telegram.tgnet.TLRPC$TL_messageReplyHeader", "org.telegram.tlgen.TLGen_MessageReplyHeader_messageReplyHeader");
+    private static final Class<?> CLS_ACTION_HISTORY_CLEAR = resolveClass("org.telegram.tlgen.TLGen_MessageAction_messageActionHistoryClear", "org.telegram.tgnet.TLRPC$TL_messageActionHistoryClear");
+    private static final Class<?> CLS_ACTION_CHAT_EDIT_TITLE = resolveClass("org.telegram.tlgen.TLGen_MessageAction_messageActionChatEditTitle", "org.telegram.tgnet.TLRPC$TL_messageActionChatEditTitle");
+    private static final Class<?> CLS_MESSAGE_ENTITY = resolveClass("org.telegram.tgnet.TLRPC$MessageEntity");
+    private static final Class<?> CLS_ENTITY_CUSTOM_EMOJI = resolveClass("org.telegram.tgnet.TLRPC$TL_messageEntityCustomEmoji");
+    private static final Class<?> CLS_ENTITY_TEXT_URL = resolveClass("org.telegram.tgnet.TLRPC$TL_messageEntityTextUrl");
+    private static final Class<?> CLS_DOCUMENT = resolveClass("org.telegram.tgnet.TLRPC$Document");
+    private static final Class<?> CLS_TL_DOCUMENT = resolveClass("org.telegram.tgnet.TLRPC$TL_document");
+    private static final Class<?> CLS_DOC_ENCRYPTED = resolveClass("org.telegram.tgnet.TLRPC$TL_documentEncrypted");
+    private static final Class<?> CLS_DOC_ATTR_VIDEO = resolveClass("org.telegram.tgnet.TLRPC$TL_documentAttributeVideo");
+    private static final Class<?> CLS_DOC_ATTR_ANIMATED = resolveClass("org.telegram.tgnet.TLRPC$TL_documentAttributeAnimated");
+    private static final Class<?> CLS_REQ_CH_READ_CONTENTS = resolveClass("org.telegram.tlgen.TLMethod_channels_readMessageContents", "org.telegram.tgnet.TLRPC$TL_channels_readMessageContents");
+    private static final Class<?> CLS_REQ_MSG_READ_CONTENTS = resolveClass("org.telegram.tlgen.TLMethod_messages_readMessageContents", "org.telegram.tgnet.TLRPC$TL_messages_readMessageContents");
+    private static final Class<?> CLS_REQ_MSG_GET_HISTORY = resolveClass("org.telegram.tlgen.TLMethod_messages_getHistory", "org.telegram.tgnet.TLRPC$TL_messages_getHistory");
+    private static final Class<?> CLS_REQ_CH_READ_HISTORY = resolveClass("org.telegram.tlgen.TLMethod_channels_readHistory", "org.telegram.tgnet.TLRPC$TL_channels_readHistory");
+    private static final Class<?> CLS_REQ_MSG_READ_HISTORY = resolveClass("org.telegram.tlgen.TLMethod_messages_readHistory", "org.telegram.tgnet.TLRPC$TL_messages_readHistory", "org.telegram.tgnet.tl.TL_messages$TL_messages_readHistory");
+    private static final Class<?> CLS_REQ_GET_OUTBOX_READ_DATE = resolveClass("org.telegram.tlgen.TLMethod_messages_getOutboxReadDate", "org.telegram.tgnet.TLRPC$TL_messages_getOutboxReadDate");
+    private static final Class<?> CLS_REQ_CH_GET_MESSAGES = resolveClass("org.telegram.tlgen.TLMethod_channels_getMessages", "org.telegram.tgnet.TLRPC$TL_channels_getMessages");
+    private static final Class<?> CLS_REQ_MSG_GET_MESSAGES = resolveClass("org.telegram.tlgen.TLMethod_messages_getMessages", "org.telegram.tgnet.TLRPC$TL_messages_getMessages");
+    private static final Class<?> CLS_REQ_USERS_GET_USERS = resolveClass("org.telegram.tlgen.TLMethod_users_getUsers", "org.telegram.tgnet.TLRPC$TL_users_getUsers");
+    private static final Class<?> CLS_REQ_ACC_UPDATE_STATUS = resolveClass("org.telegram.tlgen.TLMethod_account_updateStatus", "org.telegram.tgnet.tl.TL_account$updateStatus");
+    private static final Class<?> CLS_INPUT_MSG_ID = resolveClass("org.telegram.tlgen.TLGen_InputMessage_inputMessageID", "org.telegram.tgnet.TLRPC$TL_inputMessageID");
+    private static final Class<?> CLS_REQ_DELEGATE = resolveClass("org.telegram.tgnet.RequestDelegate");
+    private static final Class<?> CLS_SEND_MSG_PARAMS = resolveClass("org.telegram.messenger.SendMessagesHelper$SendMessageParams");
+    private static final Class<?> CLS_R_DRAWABLE = resolveClass("org.telegram.messenger.R$drawable");
+    private static final Class<?> CLS_R_STRING = resolveClass("org.telegram.messenger.R$string");
+    private static final ConcurrentHashMap<String, Integer> sResCache = new ConcurrentHashMap<>();
+    private static volatile Method sSendReq2 = null;
+    private static volatile boolean sSendReq2Checked = false;
+    private static volatile Method sPutMessages8 = null;
+    private static volatile boolean sPutMessages8Checked = false;
+    private static volatile Method sMsgGetDialogId = null;
+    private static volatile boolean sMsgGetDialogIdChecked = false;
+    private static volatile Method sMsgDeser = null;
+    private static volatile Method sEntDeser = null;
+    private static volatile Method sChatIsChannel = null;
+    private static volatile Method sMcGetInputChannelChat = null;
+    private static volatile Method sMcGetInputChannelLong = null;
+    private static volatile Method sMcGetInputUser = null;
+    private static volatile Method sMcGetInputPeerLong = null;
+    private static volatile Method sMsgCtor4 = null;
+    private static volatile Method sGetPathAttach2 = null;
+    private static volatile Method sGetPathAttach1 = null;
+    private static volatile Method sLoadFile4 = null;
+    private static volatile Method sLoadFileLoc5 = null;
+    private static volatile Method sClosestPhotoSize = null;
+    private static volatile Method sImgLocForPhoto = null;
+    private static volatile Method sAddRecentGif = null;
+    private static volatile Method sGetGroupStickerSet = null;
+    private static volatile Method sFormatUserStatus = null;
+    private static volatile Method sSendMessageParams = null;
+    private static volatile Object sChatItemTypeAction = null;
+    private static volatile boolean sChatItemTypeChecked = false;
+    private static volatile Field sContentTypeField = null;
+
+    interface RespCb {
+        void run(Object response, Object error);
+    }
+
+    static boolean isInst(Object o, Class<?> cls) {
+        return o != null && cls != null && cls.isInstance(o);
+    }
+
+    static Object newInst(Class<?> cls) {
+        if (cls == null) return null;
+        try {
+            return cls.getDeclaredConstructor().newInstance();
+        } catch (Throwable t) {
+            try {
+                return cls.newInstance();
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    }
+
+    static int gi(Object o, String f, int def) {
+        Object v = gf(o, f);
+        return v instanceof Number ? ((Number) v).intValue() : def;
+    }
+
+    static long gl(Object o, String f, long def) {
+        Object v = gf(o, f);
+        return v instanceof Number ? ((Number) v).longValue() : def;
+    }
+
+    static boolean gb(Object o, String f, boolean def) {
+        Object v = gf(o, f);
+        return v instanceof Boolean ? ((Boolean) v).booleanValue() : def;
+    }
+
+    static String gs(Object o, String f) {
+        Object v = gf(o, f);
+        return v instanceof String ? (String) v : (v != null ? String.valueOf(v) : null);
+    }
+
+    @SuppressWarnings("unchecked")
+    static ArrayList<Object> gList(Object o, String f) {
+        Object v = gf(o, f);
+        return v instanceof ArrayList ? (ArrayList<Object>) v : null;
+    }
+
+    static Object makeReqDelegate(final RespCb cb) {
+        if (cb == null || CLS_REQ_DELEGATE == null) return null;
+        try {
+            return Proxy.newProxyInstance(CLS_REQ_DELEGATE.getClassLoader(), new Class<?>[]{CLS_REQ_DELEGATE}, new InvocationHandler() {
+                @Override
+                public Object invoke(Object proxy, Method method, Object[] args) {
+                    String mn = method.getName();
+                    if ("toString".equals(mn)) return "ExteraMaxReqDelegate";
+                    if ("hashCode".equals(mn)) return System.identityHashCode(proxy);
+                    if ("equals".equals(mn)) return proxy == (args != null && args.length > 0 ? args[0] : null);
+                    if (args != null && args.length >= 2) {
+                        cb.run(args[0], args[1]);
+                    } else if (args != null && args.length == 1) {
+                        cb.run(args[0], null);
+                    } else {
+                        cb.run(null, null);
+                    }
+                    return null;
+                }
+            });
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    static void sendReqCompat(ConnectionsManager cm, Object req, RespCb cb) {
+        if (cm == null || req == null) return;
+        try {
+            if (!sSendReq2Checked) {
+                sSendReq2Checked = true;
+                for (Method m : ConnectionsManager.class.getMethods()) {
+                    if ("sendRequest".equals(m.getName()) && m.getParameterTypes().length == 2) {
+                        sSendReq2 = m;
+                        break;
+                    }
+                }
+            }
+            if (sSendReq2 != null) {
+                sSendReq2.invoke(cm, req, makeReqDelegate(cb));
+            }
+        } catch (Throwable t) {
+            err("sendReqCompat", new Exception(t));
+        }
+    }
+
+    static void addGetMsgId(Object req, int mid) {
+        if (req == null) return;
+        try {
+            ArrayList<Object> ids = gList(req, "id");
+            if (ids == null) {
+                ids = new ArrayList<>();
+                sf(req, "id", ids);
+            }
+            boolean useInputMsg = req.getClass().getName().startsWith("org.telegram.tlgen.");
+            if (useInputMsg && CLS_INPUT_MSG_ID != null) {
+                Object im = newInst(CLS_INPUT_MSG_ID);
+                if (im != null) {
+                    sf(im, "id", Integer.valueOf(mid));
+                    ids.add(im);
+                    return;
+                }
+            }
+            ids.add(Integer.valueOf(mid));
+        } catch (Throwable t) {
+            err("addGetMsgId", new Exception(t));
+        }
+    }
+
+    static void setDateContentType(MessageObject mo) {
+        if (mo == null) return;
+        try {
+            if (sContentTypeField == null) {
+                sContentTypeField = findField(MessageObject.class, "contentType");
+            }
+            if (sContentTypeField == null) return;
+            Class<?> ft = sContentTypeField.getType();
+            if (ft == Integer.TYPE || ft == Integer.class) {
+                sContentTypeField.set(mo, Integer.valueOf(1));
+            } else {
+                if (!sChatItemTypeChecked) {
+                    sChatItemTypeChecked = true;
+                    try {
+                        Method mOf = ft.getMethod("of", Integer.TYPE);
+                        sChatItemTypeAction = mOf.invoke(null, Integer.valueOf(1));
+                    } catch (Throwable t1) {
+                        try {
+                            Field fAct = ft.getField("ACTION");
+                            sChatItemTypeAction = fAct.get(null);
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                if (sChatItemTypeAction != null) {
+                    sContentTypeField.set(mo, sChatItemTypeAction);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    static int resId(String type, String name) {
+        String key = type + ":" + name;
+        Integer cached = sResCache.get(key);
+        if (cached != null) return cached.intValue();
+        int id = 0;
+        try {
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx != null) {
+                id = ctx.getResources().getIdentifier(name, type, ctx.getPackageName());
+            }
+        } catch (Throwable ignored) {}
+        if (id == 0) {
+            try {
+                Class<?> rc = "drawable".equals(type) ? CLS_R_DRAWABLE : ("string".equals(type) ? CLS_R_STRING : null);
+                if (rc != null) {
+                    id = rc.getField(name).getInt(null);
+                }
+            } catch (Throwable ignored) {}
+        }
+        sResCache.put(key, Integer.valueOf(id));
+        return id;
+    }
+
+    static int resDrawable(String name) { return resId("drawable", name); }
+    static int resString(String name) { return resId("string", name); }
+
+    static String getStrCompat(String key, String fallback) {
+        int id = resString(key);
+        if (id != 0) {
+            try {
+                String s = LocaleController.getString(key, id);
+                if (s != null) return s;
+            } catch (Throwable ignored) {}
+            try {
+                String s = LocaleController.getString(id);
+                if (s != null) return s;
+            } catch (Throwable ignored) {}
+        }
+        return fallback;
+    }
+
+    static boolean chatIsChannel(Object chat) {
+        if (chat == null) return false;
+        try {
+            if (sChatIsChannel == null) {
+                for (Method m : ChatObject.class.getMethods()) {
+                    if ("isChannel".equals(m.getName()) && m.getParameterTypes().length == 1) {
+                        sChatIsChannel = m;
+                        break;
+                    }
+                }
+            }
+            if (sChatIsChannel != null) {
+                Object r = sChatIsChannel.invoke(null, chat);
+                return r instanceof Boolean && ((Boolean) r).booleanValue();
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    static Object getInputChannelCompat(Object chat) {
+        if (chat == null) return null;
+        try {
+            if (sMcGetInputChannelChat == null) {
+                for (Method m : MessagesController.class.getMethods()) {
+                    if ("getInputChannel".equals(m.getName()) && java.lang.reflect.Modifier.isStatic(m.getModifiers()) && m.getParameterTypes().length == 1 && m.getParameterTypes()[0].isInstance(chat)) {
+                        sMcGetInputChannelChat = m;
+                        break;
+                    }
+                }
+            }
+            if (sMcGetInputChannelChat != null) return sMcGetInputChannelChat.invoke(null, chat);
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static Object getInputChannelByIdCompat(MessagesController mc, long chId) {
+        if (mc == null) return null;
+        try {
+            if (sMcGetInputChannelLong == null) {
+                sMcGetInputChannelLong = MessagesController.class.getMethod("getInputChannel", Long.TYPE);
+            }
+            return sMcGetInputChannelLong.invoke(mc, Long.valueOf(chId));
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static Object getInputPeerCompat(MessagesController mc, long did) {
+        if (mc == null) return null;
+        try {
+            if (sMcGetInputPeerLong == null) {
+                sMcGetInputPeerLong = MessagesController.class.getMethod("getInputPeer", Long.TYPE);
+            }
+            return sMcGetInputPeerLong.invoke(mc, Long.valueOf(did));
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static Object getInputUserCompat(MessagesController mc, Object user) {
+        if (mc == null || user == null) return null;
+        try {
+            if (sMcGetInputUser == null) {
+                for (Method m : MessagesController.class.getMethods()) {
+                    if ("getInputUser".equals(m.getName()) && !java.lang.reflect.Modifier.isStatic(m.getModifiers()) && m.getParameterTypes().length == 1 && m.getParameterTypes()[0].isInstance(user)) {
+                        sMcGetInputUser = m;
+                        break;
+                    }
+                }
+            }
+            if (sMcGetInputUser != null) return sMcGetInputUser.invoke(mc, user);
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static void putMessagesCompat(int account, ArrayList<?> msgs, boolean withTransaction, boolean useQueue, boolean doNotUpdateDialogs, int downloadMask, boolean isThread, int mode, long topicId) {
+        try {
+            MessagesStorage ms = MessagesStorage.getInstance(account);
+            if (ms == null || msgs == null || msgs.isEmpty()) return;
+            if (!sPutMessages8Checked) {
+                sPutMessages8Checked = true;
+                for (Method m : MessagesStorage.class.getMethods()) {
+                    if ("putMessages".equals(m.getName()) && m.getParameterTypes().length == 8 && m.getParameterTypes()[0] == ArrayList.class) {
+                        sPutMessages8 = m;
+                        break;
+                    }
+                }
+            }
+            if (sPutMessages8 != null) {
+                Class<?> p7 = sPutMessages8.getParameterTypes()[7];
+                Object lastArg = (p7 == Long.TYPE || p7 == Long.class) ? (Object) Long.valueOf(topicId) : (Object) Integer.valueOf((int) topicId);
+                sPutMessages8.invoke(ms, msgs, Boolean.valueOf(withTransaction), Boolean.valueOf(useQueue), Boolean.valueOf(doNotUpdateDialogs), Integer.valueOf(downloadMask), Boolean.valueOf(isThread), Integer.valueOf(mode), lastArg);
+            }
+        } catch (Throwable t) {
+            err("putMessagesCompat", new Exception(t));
+        }
+    }
+
+    static long msgGetDialogIdCompat(Object msg) {
+        if (msg == null) return 0L;
+        try {
+            if (!sMsgGetDialogIdChecked) {
+                sMsgGetDialogIdChecked = true;
+                for (Method m : MessageObject.class.getMethods()) {
+                    if ("getDialogId".equals(m.getName()) && java.lang.reflect.Modifier.isStatic(m.getModifiers()) && m.getParameterTypes().length == 1 && !m.getParameterTypes()[0].isPrimitive()) {
+                        sMsgGetDialogId = m;
+                        break;
+                    }
+                }
+            }
+            if (sMsgGetDialogId != null) {
+                Object r = sMsgGetDialogId.invoke(null, msg);
+                if (r instanceof Number) return ((Number) r).longValue();
+            }
+        } catch (Throwable ignored) {}
+        Object peer = gf(msg, "peer_id");
+        return peer2did(peer);
+    }
+
+    static MessageObject newMessageObjectCompat(int account, Object msg, boolean generateLayout, boolean checkMediaExists) {
+        if (msg == null) return null;
+        try {
+            for (java.lang.reflect.Constructor<?> c : MessageObject.class.getConstructors()) {
+                Class<?>[] p = c.getParameterTypes();
+                if (p.length == 4 && p[0] == Integer.TYPE && p[2] == Boolean.TYPE && p[3] == Boolean.TYPE && p[1].isInstance(msg)) {
+                    return (MessageObject) c.newInstance(Integer.valueOf(account), msg, Boolean.valueOf(generateLayout), Boolean.valueOf(checkMediaExists));
+                }
+            }
+        } catch (Throwable t) {
+            err("newMessageObjectCompat", new Exception(t));
+        }
+        return null;
+    }
+
+    static void setMessageOwnerCompat(MessageObject mo, Object msg) {
+        if (mo == null) return;
+        sf(mo, "messageOwner", msg);
+    }
+
+    static Object getMessageOwnerCompat(MessageObject mo) {
+        return mo == null ? null : gf(mo, "messageOwner");
+    }
+
+    static Object deserializeMsgCompat(SerializedData sd, int constructor) {
+        if (sd == null || CLS_MESSAGE == null) return null;
+        try {
+            if (sMsgDeser == null) {
+                for (Method m : CLS_MESSAGE.getMethods()) {
+                    if ("TLdeserialize".equals(m.getName()) && m.getParameterTypes().length == 3) {
+                        sMsgDeser = m;
+                        break;
+                    }
+                }
+            }
+            if (sMsgDeser != null) {
+                return sMsgDeser.invoke(null, sd, Integer.valueOf(constructor), Boolean.FALSE);
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static Object deserializeEntCompat(SerializedData sd, int constructor) {
+        if (sd == null || CLS_MESSAGE_ENTITY == null) return null;
+        try {
+            if (sEntDeser == null) {
+                for (Method m : CLS_MESSAGE_ENTITY.getMethods()) {
+                    if ("TLdeserialize".equals(m.getName()) && m.getParameterTypes().length == 3) {
+                        sEntDeser = m;
+                        break;
+                    }
+                }
+            }
+            if (sEntDeser != null) {
+                return sEntDeser.invoke(null, sd, Integer.valueOf(constructor), Boolean.FALSE);
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static File getPathToAttachCompat(FileLoader fl, Object attach, boolean forceCache) {
+        if (fl == null || attach == null) return null;
+        try {
+            for (Method m : FileLoader.class.getMethods()) {
+                if ("getPathToAttach".equals(m.getName()) && m.getParameterTypes().length == 2 && m.getParameterTypes()[1] == Boolean.TYPE && m.getParameterTypes()[0].isInstance(attach)) {
+                    return (File) m.invoke(fl, attach, Boolean.valueOf(forceCache));
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static File getPathToAttachCompat(FileLoader fl, Object attach) {
+        if (fl == null || attach == null) return null;
+        try {
+            for (Method m : FileLoader.class.getMethods()) {
+                if ("getPathToAttach".equals(m.getName()) && m.getParameterTypes().length == 1 && m.getParameterTypes()[0].isInstance(attach)) {
+                    return (File) m.invoke(fl, attach);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static void loadFileDocCompat(FileLoader fl, Object doc, Object parent, int priority, int cacheType) {
+        if (fl == null || doc == null) return;
+        try {
+            for (Method m : FileLoader.class.getMethods()) {
+                if ("loadFile".equals(m.getName()) && m.getParameterTypes().length == 4 && m.getParameterTypes()[0].isInstance(doc)) {
+                    m.invoke(fl, doc, parent, Integer.valueOf(priority), Integer.valueOf(cacheType));
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    static void loadFileLocCompat(FileLoader fl, ImageLocation loc, Object parent, String ext, int priority, int cacheType) {
+        if (fl == null || loc == null) return;
+        try {
+            for (Method m : FileLoader.class.getMethods()) {
+                if ("loadFile".equals(m.getName()) && m.getParameterTypes().length == 5 && m.getParameterTypes()[0] == ImageLocation.class) {
+                    m.invoke(fl, loc, parent, ext, Integer.valueOf(priority), Integer.valueOf(cacheType));
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    static Object getClosestPhotoSizeCompat(Object sizes, int side) {
+        if (!(sizes instanceof ArrayList)) return null;
+        try {
+            for (Method m : FileLoader.class.getMethods()) {
+                if ("getClosestPhotoSizeWithSize".equals(m.getName()) && m.getParameterTypes().length == 2) {
+                    return m.invoke(null, sizes, Integer.valueOf(side));
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static ImageLocation imgLocForPhotoCompat(Object photoSize, Object photo) {
+        if (photoSize == null || photo == null) return null;
+        try {
+            for (Method m : ImageLocation.class.getMethods()) {
+                if ("getForPhoto".equals(m.getName()) && m.getParameterTypes().length == 2 && m.getParameterTypes()[0].isInstance(photoSize) && m.getParameterTypes()[1].isInstance(photo)) {
+                    return (ImageLocation) m.invoke(null, photoSize, photo);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static void addRecentGifCompat(int account, Object doc, int date, boolean fromUser) {
+        if (doc == null) return;
+        try {
+            org.telegram.messenger.MediaDataController mdc = org.telegram.messenger.MediaDataController.getInstance(account);
+            for (Method m : org.telegram.messenger.MediaDataController.class.getMethods()) {
+                if ("addRecentGif".equals(m.getName()) && m.getParameterTypes().length == 3 && m.getParameterTypes()[0].isInstance(doc)) {
+                    m.invoke(mdc, doc, Integer.valueOf(date), Boolean.valueOf(fromUser));
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    static Object getGroupStickerSetCompat(int account, Object emojiSet) {
+        if (emojiSet == null) return null;
+        try {
+            org.telegram.messenger.MediaDataController mdc = org.telegram.messenger.MediaDataController.getInstance(account);
+            for (Method m : org.telegram.messenger.MediaDataController.class.getMethods()) {
+                if ("getGroupStickerSetById".equals(m.getName()) && m.getParameterTypes().length == 1 && m.getParameterTypes()[0].isInstance(emojiSet)) {
+                    return m.invoke(mdc, emojiSet);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static String formatUserStatusCompat(int account, Object user) {
+        if (user == null) return null;
+        try {
+            for (Method m : LocaleController.class.getMethods()) {
+                if ("formatUserStatus".equals(m.getName()) && m.getParameterTypes().length == 2 && m.getParameterTypes()[0] == Integer.TYPE && m.getParameterTypes()[1].isInstance(user)) {
+                    Object r = m.invoke(null, Integer.valueOf(account), user);
+                    return r instanceof String ? (String) r : null;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static void sendMessageParamsCompat(int account, Object params) {
+        if (params == null) return;
+        try {
+            SendMessagesHelper smh = SendMessagesHelper.getInstance(account);
+            for (Method m : SendMessagesHelper.class.getMethods()) {
+                if ("sendMessage".equals(m.getName()) && m.getParameterTypes().length == 1 && m.getParameterTypes()[0].isInstance(params)) {
+                    m.invoke(smh, params);
+                    return;
+                }
+            }
+        } catch (Throwable t) {
+            err("sendMessageParamsCompat", new Exception(t));
+        }
+    }
+
+    static void setAvatarInfoCompat(Object ad, Object obj) {
+        if (ad == null || obj == null) return;
+        try {
+            for (Method m : ad.getClass().getMethods()) {
+                if ("setInfo".equals(m.getName()) && m.getParameterTypes().length == 1 && m.getParameterTypes()[0].isInstance(obj) && m.getParameterTypes()[0] != TLObject.class) {
+                    m.invoke(ad, obj);
+                    return;
+                }
+            }
+            if (obj instanceof TLObject) {
+                Method m = ad.getClass().getMethod("setInfo", TLObject.class);
+                m.invoke(ad, obj);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    static void setChatAvatarCompat(Object container, Object chat) {
+        if (container == null || chat == null) return;
+        try {
+            for (Method m : container.getClass().getMethods()) {
+                if ("setChatAvatar".equals(m.getName()) && m.getParameterTypes().length == 1 && m.getParameterTypes()[0].isInstance(chat)) {
+                    m.invoke(container, chat);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    static void setUserAvatarCompat(Object container, Object user) {
+        if (container == null || user == null) return;
+        try {
+            for (Method m : container.getClass().getMethods()) {
+                if ("setUserAvatar".equals(m.getName()) && m.getParameterTypes().length == 1 && m.getParameterTypes()[0].isInstance(user)) {
+                    m.invoke(container, user);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static volatile Method sMcGetChat = null;
+    private static volatile Method sMcGetUser = null;
+    private static volatile Method sMcGetChatFull = null;
+    private static volatile Method sUcGetCurrentUser = null;
+    private static volatile Method sCaGetCurrentChat = null;
+    private static volatile Method sMoGenerateLayout = null;
+
+    static Object getChatCompat(MessagesController mc, long id) {
+        if (mc == null) return null;
+        try {
+            if (sMcGetChat == null) sMcGetChat = MessagesController.class.getMethod("getChat", Long.class);
+            return sMcGetChat.invoke(mc, Long.valueOf(id));
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static Object getUserCompat(MessagesController mc, long id) {
+        if (mc == null) return null;
+        try {
+            if (sMcGetUser == null) sMcGetUser = MessagesController.class.getMethod("getUser", Long.class);
+            return sMcGetUser.invoke(mc, Long.valueOf(id));
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static Object getChatFullCompat(MessagesController mc, long id) {
+        if (mc == null) return null;
+        try {
+            if (sMcGetChatFull == null) sMcGetChatFull = MessagesController.class.getMethod("getChatFull", Long.TYPE);
+            return sMcGetChatFull.invoke(mc, Long.valueOf(id));
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static Object getCurrentUserCompat(UserConfig uc) {
+        if (uc == null) return null;
+        try {
+            if (sUcGetCurrentUser == null) sUcGetCurrentUser = UserConfig.class.getMethod("getCurrentUser");
+            return sUcGetCurrentUser.invoke(uc);
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static Object getCurrentChatCompat(ChatActivity ca) {
+        if (ca == null) return null;
+        try {
+            if (sCaGetCurrentChat == null) sCaGetCurrentChat = ChatActivity.class.getMethod("getCurrentChat");
+            return sCaGetCurrentChat.invoke(ca);
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    static void generateLayoutCompat(MessageObject mo) {
+        if (mo == null) return;
+        try {
+            if (sMoGenerateLayout == null) {
+                for (Method m : MessageObject.class.getMethods()) {
+                    if ("generateLayout".equals(m.getName()) && m.getParameterTypes().length == 1) {
+                        sMoGenerateLayout = m;
+                        break;
+                    }
+                }
+            }
+            if (sMoGenerateLayout != null) sMoGenerateLayout.invoke(mo, new Object[]{null});
+        } catch (Throwable ignored) {}
+    }
+
+    static boolean canDeleteMessageCompat(MessageObject mo, boolean isScheduled, Object chat) {
+        if (mo == null) return false;
+        try {
+            for (Method m : MessageObject.class.getMethods()) {
+                if ("canDeleteMessage".equals(m.getName()) && m.getParameterTypes().length == 2 && m.getParameterTypes()[0] == Boolean.TYPE) {
+                    if (chat == null || m.getParameterTypes()[1].isInstance(chat)) {
+                        Object r = m.invoke(mo, Boolean.valueOf(isScheduled), chat);
+                        return r instanceof Boolean && ((Boolean) r).booleanValue();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     private static Class<?> resolveClass(String... names) {
@@ -4491,11 +5179,11 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
     }
 
-    private static final Class<?> CLS_EDIT_MSG = resolveClass("org.telegram.tgnet.tl.TL_update$TL_updateEditMessage", "org.telegram.tgnet.TLRPC$TL_updateEditMessage");
+    private static final Class<?> CLS_EDIT_MSG = resolveClass("org.telegram.tlgen.TLGen_Update_updateEditMessage", "org.telegram.tgnet.tl.TL_update$TL_updateEditMessage", "org.telegram.tgnet.TLRPC$TL_updateEditMessage");
 
-    private static final Class<?> CLS_EDIT_CHAN_MSG = resolveClass("org.telegram.tgnet.tl.TL_update$TL_updateEditChannelMessage", "org.telegram.tgnet.TLRPC$TL_updateEditChannelMessage");
+    private static final Class<?> CLS_EDIT_CHAN_MSG = resolveClass("org.telegram.tlgen.TLGen_Update_updateEditChannelMessage", "org.telegram.tgnet.tl.TL_update$TL_updateEditChannelMessage", "org.telegram.tgnet.TLRPC$TL_updateEditChannelMessage");
 
-    private static final Class<?> CLS_EDIT_EPH_MSG = resolveClass("org.telegram.tgnet.tl.TL_update$TL_updateEditEphemeralMessage", "org.telegram.tgnet.TLRPC$TL_updateEditEphemeralMessage");
+    private static final Class<?> CLS_EDIT_EPH_MSG = resolveClass("org.telegram.tlgen.TLGen_Update_updateEditEphemeralMessage", "org.telegram.tgnet.tl.TL_update$TL_updateEditEphemeralMessage", "org.telegram.tgnet.TLRPC$TL_updateEditEphemeralMessage");
 
     private static void checkAndSaveEdit(Object upd, int currentAccount) {
 
@@ -4507,11 +5195,11 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             Object msgObj = gf(upd, "message");
 
-            if (msgObj instanceof TLRPC.Message) {
+            if (isInst(msgObj, CLS_MESSAGE)) {
 
-                TLRPC.Message msg = (TLRPC.Message) msgObj;
+                Object msg = msgObj;
 
-                if (!msg.out) {
+                if (!gb(msg, "out", false)) {
 
                     processEditedMessage(msg, currentAccount);
 
@@ -4523,9 +5211,9 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
     }
 
-    private static void processEditedMessage(final TLRPC.Message message, final int currentAccount) {
+    private static void processEditedMessage(final Object message, final int currentAccount) {
 
-        if (message == null || message.out) return;
+        if (message == null || gb(message, "out", false)) return;
 
         final long did = getDialogIdFromMessage(message);
 
@@ -4535,15 +5223,15 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             try {
 
-                TLRPC.User user = MessagesController.getInstance(currentAccount).getUser(Long.valueOf(did));
+                Object user = getUserCompat(MessagesController.getInstance(currentAccount), did);
 
-                if (user != null && user.bot) return;
+                if (user != null && gb(user, "bot", false)) return;
 
             } catch (Exception ignore) {}
 
         }
 
-        final int mid = message.id;
+        final int mid = gi(message, "id", 0);
 
         Main.db.postToDbThread(() -> {
 
@@ -4551,19 +5239,24 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                 MessageObject oldObj = getMessage(currentAccount, did, mid);
 
-                if (oldObj != null && !oldObj.isOut() && oldObj.messageOwner != null) {
+                Object oldMsg = getMessageOwnerCompat(oldObj);
+                if (oldObj != null && !oldObj.isOut() && oldMsg != null) {
 
-                    TLRPC.Message oldMsg = oldObj.messageOwner;
+                    String oldText = gs(oldMsg, "message");
+                    if (oldText == null) oldText = "";
 
-                    String oldText = oldMsg.message != null ? oldMsg.message : "";
-
-                    String newText = message.message != null ? message.message : "";
+                    String newText = gs(message, "message");
+                    if (newText == null) newText = "";
 
                     boolean textChanged = !oldText.equals(newText);
 
-                    boolean editDateChanged = message.edit_date != 0 && message.edit_date != oldMsg.edit_date;
+                    int newEd = gi(message, "edit_date", 0);
+                    int oldEd = gi(oldMsg, "edit_date", 0);
+                    boolean editDateChanged = newEd != 0 && newEd != oldEd;
 
-                    boolean mediaChanged = (oldMsg.media == null && message.media != null) || (oldMsg.media != null && message.media == null);
+                    Object oldMedia = gf(oldMsg, "media");
+                    Object newMedia = gf(message, "media");
+                    boolean mediaChanged = (oldMedia == null && newMedia != null) || (oldMedia != null && newMedia == null);
 
                     if (textChanged || editDateChanged || mediaChanged) {
 
@@ -4592,8 +5285,8 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
     public static class DeletedMessagesFragment extends BaseFragment {
 
         private long did;
-        private TLRPC.User currentUser;
-        private TLRPC.Chat currentChat;
+        private Object currentUser;
+        private Object currentChat;
         private RecyclerListView chatListView;
         private DeletedAdapter adapter;
         private TextView emptyView;
@@ -4637,11 +5330,11 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                 }
                 MessagesController mc = MessagesController.getInstance(getCurrentAccount());
                 if (did > 0) {
-                    currentUser = mc.getUser(Long.valueOf(did));
+                    currentUser = getUserCompat(mc, did);
                 } else if (did < 0) {
                     long chatId = -did;
                     if (chatId > 1000000000000L) chatId -= 1000000000000L;
-                    currentChat = mc.getChat(Long.valueOf(chatId));
+                    currentChat = getChatCompat(mc, chatId);
                 }
             } catch (Throwable e) {}
             return super.onFragmentCreate();
@@ -4690,16 +5383,16 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                         }
                     });
 
-                    String titleText = currentChat != null ? currentChat.title : (currentUser != null ? ContactsController.formatName(currentUser.first_name, currentUser.last_name) : Main.tr("Удалённые сообщения", "Deleted messages"));
+                    String titleText = currentChat != null ? gs(currentChat, "title") : (currentUser != null ? ContactsController.formatName(gs(currentUser, "first_name"), gs(currentUser, "last_name")) : Main.tr("Удалённые сообщения", "Deleted messages"));
                     actionBar.setTitle(titleText);
                     actionBar.setSubtitle(Main.tr("Удалённые сообщения", "Deleted messages"));
 
                     try {
                         ActionBarMenu dmfMenu = actionBar.createMenu();
                         if (dmfMenu != null) {
-                            ActionBarMenuItem dmfOtherItem = dmfMenu.addItem(10, R.drawable.ic_ab_other);
+                            ActionBarMenuItem dmfOtherItem = dmfMenu.addItem(10, resDrawable("ic_ab_other"));
                             if (dmfOtherItem != null) {
-                                dmfOtherItem.addSubItem(11, R.drawable.msg_delete, tr("Очистить все удалёнки","Clear ALL deleted"));
+                                dmfOtherItem.addSubItem(11, resDrawable("msg_delete"), tr("Очистить все удалёнки","Clear ALL deleted"));
                             }
                         }
                     } catch (Throwable ignored) {}
@@ -4725,7 +5418,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                 contentView.addView(chatListView, LayoutHelper.createFrame(-1, -1.0f));
 
                 emptyView = new TextView(context);
-                emptyView.setText(LocaleController.getString(R.string.NoResult));
+                emptyView.setText(getStrCompat("NoResult", "NoResult"));
                 emptyView.setTextColor(pal.onSurfaceVariant);
                 emptyView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
                 emptyView.setTypeface(AndroidUtilities.getTypeface("fonts/rmedium.ttf"));
@@ -4757,11 +5450,11 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
         private void updateHeader(int messageCount) {
             if (actionBar == null) return;
             try {
-                String titleText = currentChat != null ? currentChat.title : (currentUser != null ? ContactsController.formatName(currentUser.first_name, currentUser.last_name) : Main.tr("Удалённые сообщения", "Deleted messages"));
+                String titleText = currentChat != null ? gs(currentChat, "title") : (currentUser != null ? ContactsController.formatName(gs(currentUser, "first_name"), gs(currentUser, "last_name")) : Main.tr("Удалённые сообщения", "Deleted messages"));
                 actionBar.setTitle(titleText);
                 String sub = Main.tr("Удалённые сообщения", "Deleted messages");
                 if (loadingMessages) {
-                    sub = LocaleController.getString(R.string.Loading);
+                    sub = getStrCompat("Loading", "Loading");
                 } else if (messageCount > 0) {
                     sub = sub + " (" + messageCount + ")";
                 }
@@ -4774,7 +5467,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
             loadingMessages = true;
             updateHeader(adapter.getMessageCount());
             if (emptyView != null) {
-                emptyView.setText(LocaleController.getString(R.string.Loading));
+                emptyView.setText(getStrCompat("Loading", "Loading"));
                 emptyView.setVisibility(adapter.getItemCount() == 0 ? View.VISIBLE : View.GONE);
             }
             final int gen = ++reloadGeneration;
@@ -4783,7 +5476,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                 loadingMessages = false;
                 updateHeader(adapter.getMessageCount());
                 if (emptyView != null) {
-                    emptyView.setText(LocaleController.getString(R.string.NoResult));
+                    emptyView.setText(getStrCompat("NoResult", "NoResult"));
                     emptyView.setVisibility(adapter.getItemCount() == 0 ? View.VISIBLE : View.GONE);
                 }
             });
@@ -4921,81 +5614,76 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                             try {
 
-                                TLRPC.TL_message fallback = new TLRPC.TL_message();
+                                Object fallback = newInst(CLS_TL_MESSAGE);
 
-                                fallback.id = item.mid;
+                                sf(fallback, "id", Integer.valueOf(item.mid));
 
-                                fallback.message = displayText;
+                                sf(fallback, "message", displayText);
 
-                                fallback.date = itemDate;
+                                sf(fallback, "date", Integer.valueOf(itemDate));
 
-                                fallback.flags = 2;
+                                sf(fallback, "flags", Integer.valueOf(2));
 
-                                fallback.dialog_id = dialogId;
+                                sf(fallback, "dialog_id", Long.valueOf(dialogId));
 
                                 long senderId = meta.s != 0 ? meta.s : (dialogId > 0 ? dialogId : 0);
 
                                 boolean isOut = meta.out == 1;
 
-                                TLRPC.Peer peer;
+                                Object peer;
+                                Object fromPeer;
 
                                 if (isOut) {
 
                                     long myId = UserConfig.getInstance(currentAccount).getClientUserId();
 
-                                    peer = new TLRPC.TL_peerUser();
+                                    peer = newInst(CLS_PEER_USER);
+                                    sf(peer, "user_id", Long.valueOf(myId));
 
-                                    peer.user_id = myId;
+                                    fromPeer = newInst(CLS_PEER_USER);
+                                    sf(fromPeer, "user_id", Long.valueOf(myId));
 
-                                    fallback.from_id = new TLRPC.TL_peerUser();
-
-                                    fallback.from_id.user_id = myId;
-
-                                    fallback.out = true;
+                                    sf(fallback, "out", Boolean.TRUE);
 
                                 } else if (senderId != 0) {
 
                                     if (senderId > 0) {
 
-                                        peer = new TLRPC.TL_peerUser();
+                                        peer = newInst(CLS_PEER_USER);
+                                        sf(peer, "user_id", Long.valueOf(senderId));
 
-                                        peer.user_id = senderId;
-
-                                        fallback.from_id = new TLRPC.TL_peerUser();
-
-                                        fallback.from_id.user_id = senderId;
+                                        fromPeer = newInst(CLS_PEER_USER);
+                                        sf(fromPeer, "user_id", Long.valueOf(senderId));
 
                                     } else {
 
-                                        peer = new TLRPC.TL_peerChat();
+                                        peer = newInst(CLS_PEER_CHAT);
+                                        sf(peer, "chat_id", Long.valueOf(-senderId));
 
-                                        peer.chat_id = -senderId;
-
-                                        fallback.from_id = new TLRPC.TL_peerChat();
-
-                                        fallback.from_id.chat_id = -senderId;
+                                        fromPeer = newInst(CLS_PEER_CHAT);
+                                        sf(fromPeer, "chat_id", Long.valueOf(-senderId));
 
                                     }
 
                                 } else {
 
-                                    peer = new TLRPC.TL_peerUser();
+                                    peer = newInst(CLS_PEER_USER);
+                                    sf(peer, "user_id", Long.valueOf(dialogId));
 
-                                    peer.user_id = dialogId;
-
-                                    fallback.from_id = new TLRPC.TL_peerUser();
-
-                                    fallback.from_id.user_id = dialogId;
+                                    fromPeer = newInst(CLS_PEER_USER);
+                                    sf(fromPeer, "user_id", Long.valueOf(dialogId));
 
                                 }
 
-                                fallback.peer_id = peer;
+                                sf(fallback, "from_id", fromPeer);
+                                sf(fallback, "peer_id", peer);
 
-                                MessageObject fallbackObj = new MessageObject(currentAccount, fallback, false, false);
+                                MessageObject fallbackObj = newMessageObjectCompat(currentAccount, fallback, false, false);
 
-                                fallbackObj.messageOwner.dialog_id = dialogId;
-
-                                loadedItems.add(fallbackObj);
+                                if (fallbackObj != null) {
+                                    sf(getMessageOwnerCompat(fallbackObj), "dialog_id", Long.valueOf(dialogId));
+                                    loadedItems.add(fallbackObj);
+                                }
 
                             } catch (Throwable e) { err("delList", new Exception(e)); }
 
@@ -5122,21 +5810,25 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         private MessageObject createDateObject(int date) {
 
-            TLRPC.TL_message dateMsg = new TLRPC.TL_message();
+            Object dateMsg = newInst(CLS_TL_MESSAGE);
 
-            dateMsg.message = LocaleController.formatDateChat(date);
+            sf(dateMsg, "message", LocaleController.formatDateChat(date));
 
-            dateMsg.id = 0;
+            sf(dateMsg, "id", Integer.valueOf(0));
 
-            dateMsg.date = date;
+            sf(dateMsg, "date", Integer.valueOf(date));
 
-            MessageObject dateObject = new MessageObject(currentAccount, dateMsg, false, false);
+            MessageObject dateObject = newMessageObjectCompat(currentAccount, dateMsg, false, false);
 
-            dateObject.type = 10;
+            if (dateObject != null) {
 
-            dateObject.contentType = 1;
+                dateObject.type = 10;
 
-            dateObject.isDateObject = true;
+                setDateContentType(dateObject);
+
+                dateObject.isDateObject = true;
+
+            }
 
             return dateObject;
 
@@ -5269,9 +5961,9 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         private int mid;
 
-        private TLRPC.User currentUser;
+        private Object currentUser;
 
-        private TLRPC.Chat currentChat;
+        private Object currentChat;
 
         private MessageObject currentMessageObject;
 
@@ -5325,9 +6017,9 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                 MessagesController mc = MessagesController.getInstance(getCurrentAccount());
 
-                if (did > 0) currentUser = mc.getUser(Long.valueOf(did));
+                if (did > 0) currentUser = getUserCompat(mc, did);
 
-                else if (did < 0) currentChat = mc.getChat(Long.valueOf(-did));
+                else if (did < 0) currentChat = getChatCompat(mc, -did);
 
             } catch (Exception ignore) {}
 
@@ -5548,7 +6240,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             emptyView = new TextView(context);
 
-            emptyView.setText(LocaleController.getString(R.string.NoResult));
+            emptyView.setText(getStrCompat("NoResult", "NoResult"));
 
             emptyView.setTextColor(pal.onSurfaceVariant);
 
@@ -5584,15 +6276,15 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             if (currentChat != null) {
 
-                avatarContainer.setTitle(currentChat.title);
+                avatarContainer.setTitle(gs(currentChat, "title"));
 
-                avatarContainer.setChatAvatar(currentChat);
+                setChatAvatarCompat(avatarContainer, currentChat);
 
             } else if (currentUser != null) {
 
-                avatarContainer.setTitle(ContactsController.formatName(currentUser.first_name, currentUser.last_name));
+                avatarContainer.setTitle(ContactsController.formatName(gs(currentUser, "first_name"), gs(currentUser, "last_name")));
 
-                avatarContainer.setUserAvatar(currentUser);
+                setUserAvatarCompat(avatarContainer, currentUser);
 
             } else {
 
@@ -5602,7 +6294,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             if (loadingMessages) {
 
-                avatarContainer.setSubtitle(LocaleController.getString(R.string.Loading));
+                avatarContainer.setSubtitle(getStrCompat("Loading", "Loading"));
 
             } else {
 
@@ -5626,7 +6318,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             if (emptyView != null) {
 
-                emptyView.setText(LocaleController.getString(R.string.Loading));
+                emptyView.setText(getStrCompat("Loading", "Loading"));
 
                 emptyView.setVisibility(adapter.getItemCount() == 0 ? View.VISIBLE : View.GONE);
 
@@ -5644,7 +6336,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                 if (emptyView != null) {
 
-                    emptyView.setText(LocaleController.getString(R.string.NoResult));
+                    emptyView.setText(getStrCompat("NoResult", "NoResult"));
 
                     emptyView.setVisibility(adapter.getItemCount() == 0 ? View.VISIBLE : View.GONE);
 
@@ -5672,7 +6364,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                 if (text != null && text.length() > 0) {
 
-                    items.add(LocaleController.getString(R.string.Copy));
+                    items.add(getStrCompat("Copy", "Copy"));
 
                     actions.add(() -> {
 
@@ -5680,11 +6372,11 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                         try {
 
-                            BulletinFactory.of(MessageHistoryFragment.this).createCopyBulletin(LocaleController.getString(R.string.TextCopied)).show();
+                            BulletinFactory.of(MessageHistoryFragment.this).createCopyBulletin(getStrCompat("TextCopied", "TextCopied")).show();
 
                         } catch (Throwable t) {
 
-                            Toast.makeText(getParentActivity(), LocaleController.getString(R.string.TextCopied), Toast.LENGTH_SHORT).show();
+                            Toast.makeText(getParentActivity(), getStrCompat("TextCopied", "TextCopied"), Toast.LENGTH_SHORT).show();
 
                         }
 
@@ -5746,9 +6438,9 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         private final int currentAccount;
 
-        private final TLRPC.Chat currentChat;
+        private final Object currentChat;
 
-        private final TLRPC.User currentUser;
+        private final Object currentUser;
 
         private final Theme.ResourcesProvider resourcesProvider;
 
@@ -5758,7 +6450,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         private final ArrayList<MessageObject> rows = new ArrayList<>();
 
-        HistoryAdapter(Context context, TLRPC.Chat currentChat, TLRPC.User currentUser, Theme.ResourcesProvider resourcesProvider, int currentAccount) {
+        HistoryAdapter(Context context, Object currentChat, Object currentUser, Theme.ResourcesProvider resourcesProvider, int currentAccount) {
 
             this.context = context;
 
@@ -5776,9 +6468,9 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         int getMessageCount() { return items.size(); }
 
-        private ArrayList<TLRPC.Message> loadVersionsFromPyVault(long did, int mid, TLRPC.Message template) {
+        private ArrayList<TLObject> loadVersionsFromPyVault(long did, int mid, Object template) {
 
-            ArrayList<TLRPC.Message> list = new ArrayList<>();
+            ArrayList<TLObject> list = new ArrayList<>();
 
             SQLiteDatabase db = null;
             Cursor c = null;
@@ -5805,7 +6497,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                         String text = c.getString(3);
 
-                        TLRPC.Message msg = null;
+                        TLObject msg = null;
 
                         if (dataB64 != null && !dataB64.isEmpty()) {
 
@@ -5821,43 +6513,43 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                         if (msg == null) {
 
-                            TLRPC.TL_message fallback = new TLRPC.TL_message();
+                            Object fallback = newInst(CLS_TL_MESSAGE);
 
-                            fallback.id = mid;
+                            sf(fallback, "id", Integer.valueOf(mid));
 
-                            fallback.dialog_id = did;
+                            sf(fallback, "dialog_id", Long.valueOf(did));
 
-                            fallback.message = text != null ? text : "";
+                            sf(fallback, "message", text != null ? text : "");
 
-                            fallback.date = ts > 0 ? (int) ts : (int) (System.currentTimeMillis() / 1000);
+                            sf(fallback, "date", Integer.valueOf(ts > 0 ? (int) ts : (int) (System.currentTimeMillis() / 1000)));
 
                             if (template != null) {
 
-                                fallback.from_id = template.from_id;
+                                sf(fallback, "from_id", gf(template, "from_id"));
 
-                                fallback.peer_id = template.peer_id;
+                                sf(fallback, "peer_id", gf(template, "peer_id"));
 
-                                fallback.out = template.out;
+                                sf(fallback, "out", Boolean.valueOf(gb(template, "out", false)));
 
-                                fallback.flags = template.flags;
+                                sf(fallback, "flags", Integer.valueOf(gi(template, "flags", 0)));
 
-                                fallback.media = template.media;
+                                sf(fallback, "media", gf(template, "media"));
 
                             }
 
-                            msg = fallback;
+                            msg = fallback instanceof TLObject ? (TLObject) fallback : null;
 
                         } else {
 
-                            if (ts > 0 && msg.edit_date == 0 && ver > 0) {
+                            if (ts > 0 && gi(msg, "edit_date", 0) == 0 && ver > 0) {
 
-                                msg.edit_date = (int) ts;
+                                sf(msg, "edit_date", Integer.valueOf((int) ts));
 
                             }
 
                         }
 
-                        list.add(msg);
+                        if (msg != null) list.add(msg);
 
                     }
 
@@ -5888,23 +6580,25 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                 MessageObject liveObj = Main.getMessage(currentAccount, did, mid);
 
-                TLRPC.Message template = liveObj != null ? liveObj.messageOwner : null;
+                Object template = getMessageOwnerCompat(liveObj);
 
-                ArrayList<TLRPC.Message> versions = Main.db.listVersionsOfEditedMessage(did, mid);
+                ArrayList<TLObject> versions = Main.db.listVersionsOfEditedMessage(did, mid);
 
-                ArrayList<TLRPC.Message> pyVersions = loadVersionsFromPyVault(did, mid, template);
+                ArrayList<TLObject> pyVersions = loadVersionsFromPyVault(did, mid, template);
 
                 if (!pyVersions.isEmpty()) {
 
-                    for (TLRPC.Message pv : pyVersions) {
+                    for (TLObject pv : pyVersions) {
 
                         boolean exists = false;
 
-                        for (TLRPC.Message v : versions) {
+                        for (TLObject v : versions) {
 
-                            String vt = v.message != null ? v.message : "";
+                            String vt = gs(v, "message");
+                            if (vt == null) vt = "";
 
-                            String pvt = pv.message != null ? pv.message : "";
+                            String pvt = gs(pv, "message");
+                            if (pvt == null) pvt = "";
 
                             if (vt.equals(pvt)) { exists = true; break; }
 
@@ -5922,25 +6616,28 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                 final ArrayList<MessageObject> loadedItems = new ArrayList<>();
 
-                for (TLRPC.Message v : versions) {
+                for (TLObject v : versions) {
 
-                    if (v.edit_date != 0) v.date = v.edit_date;
+                    int ed = gi(v, "edit_date", 0);
+                    if (ed != 0) sf(v, "date", Integer.valueOf(ed));
 
-                    loadedItems.add(new MessageObject(currentAccount, v, false, false));
+                    MessageObject moV = newMessageObjectCompat(currentAccount, v, false, false);
+                    if (moV != null) loadedItems.add(moV);
 
                 }
 
-                if (liveObj != null && liveObj.messageOwner != null) {
-
-                    TLRPC.Message liveMsg = liveObj.messageOwner;
+                Object liveMsg = getMessageOwnerCompat(liveObj);
+                if (liveMsg != null) {
 
                     boolean alreadyIn = false;
 
-                    for (TLRPC.Message v : versions) {
+                    for (TLObject v : versions) {
 
-                        String vt = v.message != null ? v.message : "";
+                        String vt = gs(v, "message");
+                        if (vt == null) vt = "";
 
-                        String lt = liveMsg.message != null ? liveMsg.message : "";
+                        String lt = gs(liveMsg, "message");
+                        if (lt == null) lt = "";
 
                         if (vt.equals(lt)) {
 
@@ -5954,9 +6651,11 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                     if (!alreadyIn) {
 
-                        if (liveMsg.edit_date != 0) liveMsg.date = liveMsg.edit_date;
+                        int liveEd = gi(liveMsg, "edit_date", 0);
+                        if (liveEd != 0) sf(liveMsg, "date", Integer.valueOf(liveEd));
 
-                        loadedItems.add(new MessageObject(currentAccount, liveMsg, false, false));
+                        MessageObject liveMo = newMessageObjectCompat(currentAccount, liveMsg, false, false);
+                        if (liveMo != null) loadedItems.add(liveMo);
 
                     }
 
@@ -6264,7 +6963,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
                             SpannableStringBuilder diff = buildDiffSpannable(prevText, curText);
                             if (diff != null) {
                                 item.messageText = diff;
-                                item.generateLayout(null);
+                                generateLayoutCompat(item);
                             }
                         }
                     } catch (Throwable ignored) {}
@@ -6282,21 +6981,25 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         private MessageObject createHeaderObject(String title, int date) {
 
-            TLRPC.TL_message dateMsg = new TLRPC.TL_message();
+            Object dateMsg = newInst(CLS_TL_MESSAGE);
 
-            dateMsg.message = title;
+            sf(dateMsg, "message", title);
 
-            dateMsg.id = 0;
+            sf(dateMsg, "id", Integer.valueOf(0));
 
-            dateMsg.date = date;
+            sf(dateMsg, "date", Integer.valueOf(date));
 
-            MessageObject dateObject = new MessageObject(currentAccount, dateMsg, false, false);
+            MessageObject dateObject = newMessageObjectCompat(currentAccount, dateMsg, false, false);
 
-            dateObject.type = 10;
+            if (dateObject != null) {
 
-            dateObject.contentType = 1;
+                dateObject.type = 10;
 
-            dateObject.isDateObject = true;
+                setDateContentType(dateObject);
+
+                dateObject.isDateObject = true;
+
+            }
 
             return dateObject;
 
@@ -6560,13 +7263,13 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                 long cid = -j;
 
-                TLRPC.Chat ch = MessagesController.getInstance(UserConfig.selectedAccount).getChat(Long.valueOf(cid));
+                Object ch = getChatCompat(MessagesController.getInstance(UserConfig.selectedAccount), cid);
 
                 if (ch != null) {
 
-                    if ((ch.megagroup || ch.gigagroup) && !cfg.b("save_attach_groups", true)) return;
+                    if ((gb(ch, "megagroup", false) || gb(ch, "gigagroup", false)) && !cfg.b("save_attach_groups", true)) return;
 
-                    if (ch.broadcast && !cfg.b("save_attach_channels", true)) return;
+                    if (gb(ch, "broadcast", false) && !cfg.b("save_attach_channels", true)) return;
 
                 }
 
@@ -6646,9 +7349,9 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
     }
 
-    private static void saveMediaFile(final TLRPC.Message message, final long j, final int i, final MessageObject messageObject) {
+    private static void saveMediaFile(final Object message, final long j, final int i, final MessageObject messageObject) {
 
-        if (message == null || message.media == null || cfg == null || !cfg.b("save_attachments", false)) {
+        if (message == null || gf(message, "media") == null || cfg == null || !cfg.b("save_attachments", false)) {
 
             return;
 
@@ -6662,13 +7365,13 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
                 long cid = -j;
 
-                TLRPC.Chat ch = MessagesController.getInstance(UserConfig.selectedAccount).getChat(Long.valueOf(cid));
+                Object ch = getChatCompat(MessagesController.getInstance(UserConfig.selectedAccount), cid);
 
                 if (ch != null) {
 
-                    if ((ch.megagroup || ch.gigagroup) && !cfg.b("save_attach_groups", true)) return;
+                    if ((gb(ch, "megagroup", false) || gb(ch, "gigagroup", false)) && !cfg.b("save_attach_groups", true)) return;
 
-                    if (ch.broadcast && !cfg.b("save_attach_channels", true)) return;
+                    if (gb(ch, "broadcast", false) && !cfg.b("save_attach_channels", true)) return;
 
                 }
 
@@ -6690,7 +7393,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
     }
 
-    static void lambda$saveMediaFile$16(TLRPC.Message message, long j, int i, MessageObject messageObject) {
+    static void lambda$saveMediaFile$16(Object message, long j, int i, MessageObject messageObject) {
 
         try {
 
@@ -6814,104 +7517,63 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
     }
 
-    private static File findLocalFile(TLRPC.Message message, FileLoader fileLoader) {
-
-        TLRPC.PhotoSize closestPhotoSizeWithSize;
-
-        if (message == null || message.media == null) {
-
+    private static File findLocalFile(Object message, FileLoader fileLoader) {
+        Object media = message != null ? gf(message, "media") : null;
+        if (media == null) {
             return null;
-
         }
-
         try {
-
-            if (message.media.document != null) {
-
-                File pathToAttach = fileLoader.getPathToAttach(message.media.document, false);
-
+            Object doc = gf(media, "document");
+            if (doc != null) {
+                File pathToAttach = getPathToAttachCompat(fileLoader, doc, false);
                 if (pathToAttach != null && pathToAttach.exists()) {
-
                     return pathToAttach;
-
                 }
-
-                File pathToAttach2 = fileLoader.getPathToAttach(message.media.document, true);
-
+                File pathToAttach2 = getPathToAttachCompat(fileLoader, doc, true);
                 if (pathToAttach2 != null && pathToAttach2.exists()) {
-
                     return pathToAttach2;
-
                 }
-
             }
-
-            if (message.media.photo != null && (closestPhotoSizeWithSize = FileLoader.getClosestPhotoSizeWithSize(message.media.photo.sizes, AndroidUtilities.getPhotoSize())) != null) {
-
-                File pathToAttach3 = fileLoader.getPathToAttach(closestPhotoSizeWithSize, false);
-
+            Object photo = gf(media, "photo");
+            Object closestPhotoSizeWithSize = photo != null ? getClosestPhotoSizeCompat(gf(photo, "sizes"), AndroidUtilities.getPhotoSize()) : null;
+            if (closestPhotoSizeWithSize != null) {
+                File pathToAttach3 = getPathToAttachCompat(fileLoader, closestPhotoSizeWithSize, false);
                 if (pathToAttach3 != null && pathToAttach3.exists()) {
-
                     return pathToAttach3;
-
                 }
-
-                File pathToAttach4 = fileLoader.getPathToAttach(closestPhotoSizeWithSize, true);
-
-                if (pathToAttach4 != null) {
-
-                    if (pathToAttach4.exists()) {
-
-                        return pathToAttach4;
-
-                    }
-
+                File pathToAttach4 = getPathToAttachCompat(fileLoader, closestPhotoSizeWithSize, true);
+                if (pathToAttach4 != null && pathToAttach4.exists()) {
+                    return pathToAttach4;
                 }
-
             }
-
         } catch (Exception e) {
-
         }
-
         return null;
-
     }
 
-    private static void startDownload(TLRPC.Message message, MessageObject messageObject, int i, FileLoader fileLoader) {
-
-        TLRPC.PhotoSize closestPhotoSizeWithSize;
-
+    private static void startDownload(Object message, MessageObject messageObject, int i, FileLoader fileLoader) {
         try {
-
-            if (message.media.document != null) {
-
+            Object media = message != null ? gf(message, "media") : null;
+            if (media == null) return;
+            Object doc = gf(media, "document");
+            if (doc != null) {
                 if (messageObject != null) {
-
-                    fileLoader.loadFile(message.media.document, messageObject, 1, 0);
-
+                    loadFileDocCompat(fileLoader, doc, messageObject, 1, 0);
                 } else {
-
-                    fileLoader.loadFile(message.media.document, new MessageObject(i, message, false, false), 1, 0);
-
+                    loadFileDocCompat(fileLoader, doc, newMessageObjectCompat(i, message, false, false), 1, 0);
                 }
-
-            } else if (message.media.photo != null && (closestPhotoSizeWithSize = FileLoader.getClosestPhotoSizeWithSize(message.media.photo.sizes, AndroidUtilities.getPhotoSize())) != null) {
-
-                if (messageObject == null) {
-
-                    messageObject = new MessageObject(i, message, false, false);
-
+            } else {
+                Object photo = gf(media, "photo");
+                Object closestPhotoSizeWithSize = photo != null ? getClosestPhotoSizeCompat(gf(photo, "sizes"), AndroidUtilities.getPhotoSize()) : null;
+                if (closestPhotoSizeWithSize != null) {
+                    if (messageObject == null) {
+                        messageObject = newMessageObjectCompat(i, message, false, false);
+                    }
+                    loadFileLocCompat(fileLoader, imgLocForPhotoCompat(closestPhotoSizeWithSize, photo), messageObject, null, 1, 0);
                 }
-
-                fileLoader.loadFile(ImageLocation.getForPhoto(closestPhotoSizeWithSize, message.media.photo), messageObject, (String) null, 1, 0);
-
             }
-
         } catch (Exception e) {
-
         }
-
     }
 
     
@@ -7039,58 +7701,35 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
     }
 
     private static File getFileFromMessage(MessageObject messageObject) {
-
-        FileLoader fileLoader = null;
-
-        TLRPC.Message message = null;
-
-        TLRPC.PhotoSize closestPhotoSizeWithSize;
-
         if (messageObject == null) {
-
             return null;
-
         }
-
+        FileLoader fileLoader = null;
+        Object message = null;
         try {
-
             fileLoader = FileLoader.getInstance(UserConfig.selectedAccount);
-
-            message = messageObject.messageOwner;
-
+            message = getMessageOwnerCompat(messageObject);
         } catch (Exception e) {
-
         }
-
         if (message == null) {
-
             return null;
-
         }
-
-        if (message.media != null && message.media.document != null) {
-
-            File pathToAttach = fileLoader.getPathToAttach(message.media.document, false);
-
+        Object media = gf(message, "media");
+        Object doc = media != null ? gf(media, "document") : null;
+        if (doc != null) {
+            File pathToAttach = getPathToAttachCompat(fileLoader, doc, false);
             if (pathToAttach != null && pathToAttach.exists()) {
-
                 return pathToAttach;
-
             }
-
-            File pathToAttach2 = fileLoader.getPathToAttach(message.media.document, true);
-
+            File pathToAttach2 = getPathToAttachCompat(fileLoader, doc, true);
             if (pathToAttach2 != null && pathToAttach2.exists()) {
-
                 return pathToAttach2;
-
             }
-
         }
-
-        if (message.media != null && message.media.photo != null && (closestPhotoSizeWithSize = FileLoader.getClosestPhotoSizeWithSize(message.media.photo.sizes, AndroidUtilities.getPhotoSize())) != null) {
-
-            File pathToAttach3 = fileLoader.getPathToAttach(closestPhotoSizeWithSize, false);
+        Object photo = media != null ? gf(media, "photo") : null;
+        Object closestPhotoSizeWithSize = photo != null ? getClosestPhotoSizeCompat(gf(photo, "sizes"), AndroidUtilities.getPhotoSize()) : null;
+        if (closestPhotoSizeWithSize != null) {
+            File pathToAttach3 = getPathToAttachCompat(fileLoader, closestPhotoSizeWithSize, false);
 
             if (pathToAttach3 != null && pathToAttach3.exists()) {
 
@@ -7098,7 +7737,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
             }
 
-            File pathToAttach4 = fileLoader.getPathToAttach(closestPhotoSizeWithSize, true);
+            File pathToAttach4 = getPathToAttachCompat(fileLoader, closestPhotoSizeWithSize, true);
 
             if (pathToAttach4 != null) {
 
@@ -7638,7 +8277,7 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
     }
 
-    static long peer2did(TLRPC.Peer peer) {
+    static long peer2did(Object peer) {
 
         if (peer == null) {
 
@@ -7646,22 +8285,17 @@ purgeDialogs.remove(Long.valueOf(purgeDialog));
 
         }
 
-        if (peer.user_id != 0) {
-
-            return peer.user_id;
-
+        long pUid = gl(peer, "user_id", 0L);
+        if (pUid != 0) {
+            return pUid;
         }
-
-        if (peer.chat_id != 0) {
-
-            return -peer.chat_id;
-
+        long pCid = gl(peer, "chat_id", 0L);
+        if (pCid != 0) {
+            return -pCid;
         }
-
-        if (peer.channel_id != 0) {
-
-            return -peer.channel_id;
-
+        long pChid = gl(peer, "channel_id", 0L);
+        if (pChid != 0) {
+            return -pChid;
         }
 
         return 0L;
@@ -9121,7 +9755,7 @@ public boolean addRegex(String str) {
             }
             HashMap<String, Integer> counts = new HashMap<>();
             HashMap<String, Long> dates = new HashMap<>();
-            HashMap<String, TLRPC.Message> lastMsgs = new HashMap<>();
+            HashMap<String, TLObject> lastMsgs = new HashMap<>();
             HashMap<String, String> prevTexts = new HashMap<>();
             HashMap<String, long[]> keys = new HashMap<>();
             Cursor c = null;
@@ -9143,11 +9777,12 @@ public boolean addRegex(String str) {
                         if (prevDate == null || d > prevDate.longValue()) {
                             dates.put(k, Long.valueOf(d));
                         }
-                        TLRPC.Message prevMsg = lastMsgs.get(k);
-                        if (prevMsg != null && prevMsg.message != null) {
-                            prevTexts.put(k, prevMsg.message);
+                        TLObject prevMsg = lastMsgs.get(k);
+                        String prevTextStr = prevMsg != null ? gs(prevMsg, "message") : null;
+                        if (prevTextStr != null) {
+                            prevTexts.put(k, prevTextStr);
                         }
-                        TLRPC.Message m = deser(c.getBlob(4));
+                        TLObject m = deser(c.getBlob(4));
                         if (m != null) {
                             lastMsgs.put(k, m);
                         }
@@ -9164,7 +9799,7 @@ public boolean addRegex(String str) {
             for (Map.Entry<String, long[]> e : keys.entrySet()) {
                 String k = e.getKey();
                 long[] pair = e.getValue();
-                TLRPC.Message lm = lastMsgs.get(k);
+                TLObject lm = lastMsgs.get(k);
                 if (lm == null) continue;
                 int cnt = counts.get(k) != null ? counts.get(k).intValue() : 1;
                 long ld = dates.get(k) != null ? dates.get(k).longValue() : 0L;
@@ -9174,9 +9809,9 @@ public boolean addRegex(String str) {
             return out;
         }
 
-        public ArrayList<TLRPC.Message> listVersionsOfEditedMessage(long did, int mid) {
+        public ArrayList<TLObject> listVersionsOfEditedMessage(long did, int mid) {
 
-            ArrayList<TLRPC.Message> out = new ArrayList<>();
+            ArrayList<TLObject> out = new ArrayList<>();
 
             try {
 
@@ -9186,7 +9821,7 @@ public boolean addRegex(String str) {
 
                     try {
 
-                        TLRPC.Message m = deser(c.getBlob(2));
+                        TLObject m = deser(c.getBlob(2));
 
                         if (m != null) {
 
@@ -9220,11 +9855,12 @@ public boolean addRegex(String str) {
 
                     try {
 
-                        TLRPC.Message deser = deser(rawQuery.getBlob(2));
+                        TLObject deser = deser(rawQuery.getBlob(2));
 
-                        if (deser != null && deser.message != null) {
+                        String deserMsg = deser != null ? gs(deser, "message") : null;
+                        if (deserMsg != null) {
 
-                            str = deser.message;
+                            str = deserMsg;
 
                         }
 
@@ -9246,19 +9882,19 @@ public boolean addRegex(String str) {
 
         }
 
-        public void saveOrig(long j, int i, TLRPC.Message message) {
+        public void saveOrig(long j, int i, Object message) {
 
             saveOrigAsync(j, i, message, null);
 
         }
 
-        public void saveOrigAsync(long j, int i, TLRPC.Message message, Runnable onDone) {
+        public void saveOrigAsync(long j, int i, Object message, Runnable onDone) {
 
             final long fJ = j;
 
             final int fI = i;
 
-            final TLRPC.Message fMsg = message;
+            final Object fMsg = message;
 
             postToDbThread(() -> {
 
@@ -9296,19 +9932,19 @@ public boolean addRegex(String str) {
 
         }
 
-        public void saveVer(long j, int i, TLRPC.Message message) {
+        public void saveVer(long j, int i, Object message) {
 
             saveVerAsync(j, i, message, null);
 
         }
 
-        public void saveVerAsync(long j, int i, TLRPC.Message message, Runnable onDone) {
+        public void saveVerAsync(long j, int i, Object message, Runnable onDone) {
 
             final long fJ = j;
 
             final int fI = i;
 
-            final TLRPC.Message fMsg = message;
+            final Object fMsg = message;
 
             postToDbThread(() -> {
 
@@ -9418,42 +10054,26 @@ public boolean addRegex(String str) {
 
         }
 
-        private static byte[] ser(TLRPC.Message message) {
-
-            if (message == null) {
-
+        private static byte[] ser(Object message) {
+            if (!(message instanceof TLObject)) {
                 return null;
-
             }
-
-            SerializedData serializedData = new SerializedData(message.getObjectSize());
-
-            message.serializeToStream(serializedData);
-
+            TLObject tl = (TLObject) message;
+            SerializedData serializedData = new SerializedData(tl.getObjectSize());
+            tl.serializeToStream(serializedData);
             byte[] byteArray = serializedData.toByteArray();
-
             serializedData.cleanup();
-
             return byteArray;
-
         }
 
-        static TLRPC.Message deser(byte[] bArr) {
-
+        static TLObject deser(byte[] bArr) {
             if (bArr == null || bArr.length == 0) {
-
                 return null;
-
             }
-
             SerializedData serializedData = new SerializedData(bArr);
-
-            TLRPC.Message TLdeserialize = TLRPC.Message.TLdeserialize(serializedData, serializedData.readInt32(false), false);
-
+            Object obj = deserializeMsgCompat(serializedData, serializedData.readInt32(false));
             serializedData.cleanup();
-
-            return TLdeserialize;
-
+            return obj instanceof TLObject ? (TLObject) obj : null;
         }
 
         
@@ -9772,43 +10392,43 @@ public boolean addRegex(String str) {
 
             try {
 
-                TLRPC.TL_message replyMsg = new TLRPC.TL_message();
+                Object replyMsg = newInst(CLS_TL_MESSAGE);
 
-                replyMsg.message = tr("\u041f\u0440\u0438\u0432\u0435\u0442, \u043a\u0430\u043a \u0434\u0435\u043b\u0430?", "Hi, how are you?");
+                sf(replyMsg, "message", tr("\u041f\u0440\u0438\u0432\u0435\u0442, \u043a\u0430\u043a \u0434\u0435\u043b\u0430?", "Hi, how are you?"));
 
-                replyMsg.out = true; replyMsg.id = 2;
+                sf(replyMsg, "out", Boolean.TRUE); sf(replyMsg, "id", Integer.valueOf(2));
 
-                TLRPC.TL_peerUser rf = new TLRPC.TL_peerUser();
+                Object rf = newInst(CLS_PEER_USER);
 
-                rf.user_id = UserConfig.getInstance(UserConfig.selectedAccount).getClientUserId();
+                sf(rf, "user_id", Long.valueOf(UserConfig.getInstance(UserConfig.selectedAccount).getClientUserId()));
 
-                replyMsg.from_id = rf;
+                sf(replyMsg, "from_id", rf);
 
-                MessageObject replyMO = new MessageObject(UserConfig.selectedAccount, replyMsg, true, false);
+                MessageObject replyMO = newMessageObjectCompat(UserConfig.selectedAccount, replyMsg, true, false);
 
-                TLRPC.TL_message msg = new TLRPC.TL_message();
+                Object msg = newInst(CLS_TL_MESSAGE);
 
-                msg.message = tr("\u042d\u0442\u043e \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0435 \u0431\u044b\u043b\u043e \u0443\u0434\u0430\u043b\u0435\u043d\u043e", "This message was deleted");
+                sf(msg, "message", tr("\u042d\u0442\u043e \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0435 \u0431\u044b\u043b\u043e \u0443\u0434\u0430\u043b\u0435\u043d\u043e", "This message was deleted"));
 
-                msg.date = (int) (System.currentTimeMillis() / 1000);
+                sf(msg, "date", Integer.valueOf((int) (System.currentTimeMillis() / 1000)));
 
-                msg.dialog_id = -999999999L; msg.flags = 259 | 8;
+                sf(msg, "dialog_id", Long.valueOf(-999999999L)); sf(msg, "flags", Integer.valueOf(259 | 8));
 
-                TLRPC.TL_peerUser fr = new TLRPC.TL_peerUser();
+                Object fr = newInst(CLS_PEER_USER);
 
-                fr.user_id = UserConfig.getInstance(UserConfig.selectedAccount).getClientUserId(); msg.from_id = fr; msg.id = 1;
+                sf(fr, "user_id", Long.valueOf(UserConfig.getInstance(UserConfig.selectedAccount).getClientUserId())); sf(msg, "from_id", fr); sf(msg, "id", Integer.valueOf(1));
 
-                msg.media = new TLRPC.TL_messageMediaEmpty(); msg.out = true;
+                sf(msg, "media", newInst(CLS_MESSAGE_MEDIA_EMPTY)); sf(msg, "out", Boolean.TRUE);
 
-                TLRPC.TL_messageReplyHeader rh = new TLRPC.TL_messageReplyHeader();
+                Object rh = newInst(CLS_MESSAGE_REPLY_HEADER);
 
-                rh.reply_to_msg_id = 2; msg.reply_to = rh;
+                sf(rh, "reply_to_msg_id", Integer.valueOf(2)); sf(msg, "reply_to", rh);
 
-                TLRPC.TL_peerUser pr = new TLRPC.TL_peerUser();
+                Object pr = newInst(CLS_PEER_USER);
 
-                pr.user_id = -999999999L; msg.peer_id = pr;
+                sf(pr, "user_id", Long.valueOf(-999999999L)); sf(msg, "peer_id", pr);
 
-                MessageObject mo = new MessageObject(UserConfig.selectedAccount, msg, true, false);
+                MessageObject mo = newMessageObjectCompat(UserConfig.selectedAccount, msg, true, false);
 
                 mo.deleted = true; mo.eventId = 1;
 
@@ -10776,15 +11396,15 @@ public boolean addRegex(String str) {
 
         public boolean isCurrentChannel() {
 
-            TLRPC.Chat chat;
+            Object chat;
 
             try {
 
                 long currentDialogId = getCurrentDialogId();
 
-                if (currentDialogId < 0 && (chat = MessagesController.getInstance(UserConfig.selectedAccount).getChat(Long.valueOf(-currentDialogId))) != null) {
+                if (currentDialogId < 0 && (chat = getChatCompat(MessagesController.getInstance(UserConfig.selectedAccount), -currentDialogId)) != null) {
 
-                    return ChatObject.isChannel(chat);
+                    return chatIsChannel(chat);
 
                 }
 
@@ -10992,13 +11612,13 @@ public boolean addRegex(String str) {
 
                     try {
 
-                        string = LocaleController.getString("Back", R.string.Back);
+                        string = getStrCompat("Back", "Back");
 
                     } catch (Throwable th4) {
 
                     }
 
-                    ActionBarMenuItem.addItem(viewGroup, R.drawable.msg_arrow_back, string, false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
+                    ActionBarMenuItem.addItem(viewGroup, resDrawable("msg_arrow_back"), string, false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
 
                         @Override
 
@@ -11014,13 +11634,13 @@ public boolean addRegex(String str) {
 
                 try {
 
-                    i = R.drawable.class.getField("msg_eye").getInt(null);
+                    i = CLS_R_DRAWABLE.getField("msg_eye").getInt(null);
 
                 } catch (Throwable th5) {
 
                     try {
 
-                        i = R.drawable.class.getField("msg_document").getInt(null);
+                        i = CLS_R_DRAWABLE.getField("msg_document").getInt(null);
 
                     } catch (Throwable th6) {
 
@@ -11030,7 +11650,7 @@ public boolean addRegex(String str) {
 
                 }
 
-                ActionBarMenuItem.addItem(viewGroup, R.drawable.msg_archive_hide, tr("Посмотреть удалёнки","View deleted"), false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
+                ActionBarMenuItem.addItem(viewGroup, resDrawable("msg_archive_hide"), tr("Посмотреть удалёнки","View deleted"), false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
 
                     @Override
 
@@ -11042,7 +11662,7 @@ public boolean addRegex(String str) {
 
                 });
 
-                ActionBarMenuItem.addItem(viewGroup, R.drawable.msg_edit, tr("Изменённые сообщения","Edited messages"), false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
+                ActionBarMenuItem.addItem(viewGroup, resDrawable("msg_edit"), tr("Изменённые сообщения","Edited messages"), false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
                     @Override
                     public final void onClick(View view) {
                         try {
@@ -11052,7 +11672,7 @@ public boolean addRegex(String str) {
                     }
                 });
 
-                ActionBarMenuItem.addItem(viewGroup, R.drawable.msg_delete_filled, tr("Очистить удалёнки","Clear deleted"), false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
+                ActionBarMenuItem.addItem(viewGroup, resDrawable("msg_delete_filled"), tr("Очистить удалёнки","Clear deleted"), false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
 
                     @Override
 
@@ -11064,7 +11684,7 @@ public boolean addRegex(String str) {
 
                 });
 
-                ActionBarMenuItem.addItem(viewGroup, R.drawable.msg_delete, tr("Очистить ВСЕ удалёнки", "Clear ALL deleted"), false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
+                ActionBarMenuItem.addItem(viewGroup, resDrawable("msg_delete"), tr("Очистить ВСЕ удалёнки", "Clear ALL deleted"), false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
                     @Override
                     public final void onClick(View view) {
                         try {
@@ -11074,7 +11694,7 @@ public boolean addRegex(String str) {
                     }
                 });
 
-                ActionBarMenuItem.addItem(viewGroup, R.drawable.msg_retry, tr("Синхронизировать чат","Sync chat"), false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
+                ActionBarMenuItem.addItem(viewGroup, resDrawable("msg_retry"), tr("Синхронизировать чат","Sync chat"), false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
                     @Override
                     public final void onClick(View view) {
                         try {
@@ -11084,7 +11704,7 @@ public boolean addRegex(String str) {
                     }
                 });
 
-                ActionBarMenuItem.addItem(viewGroup, R.drawable.msg_retry, tr("Синхронизировать все чаты","Sync all chats"), false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
+                ActionBarMenuItem.addItem(viewGroup, resDrawable("msg_retry"), tr("Синхронизировать все чаты","Sync all chats"), false, resourcesProvider).setOnClickListener(new View.OnClickListener() {
                     @Override
                     public final void onClick(View view) {
                         try {
@@ -11328,9 +11948,8 @@ try {
                                 for (int i = 0; i < list.size(); i++) {
                                     Object o = list.get(i);
                                     boolean hide = false;
-                                    if (o instanceof TLRPC.Dialog) {
-                                        TLRPC.Dialog d = (TLRPC.Dialog) o;
-                                        if (ShadowbanStore.hidesDialog(d.id)) {
+                                    if (isInst(o, CLS_DIALOG)) {
+                                        if (ShadowbanStore.hidesDialog(gl(o, "id", 0L))) {
                                             hide = true;
                                         }
                                     }
@@ -11412,7 +12031,7 @@ try {
 
                                     final boolean isBanned = ShadowbanStore.map.containsKey(Long.valueOf(userId));
                                     String title = isBanned ? tr("Убрать из теневого бана","Remove from shadowban") : tr("В теневой бан","Shadowban");
-                                    int icon = isBanned ? R.drawable.msg_block2 : R.drawable.msg_block;
+                                    int icon = isBanned ? resDrawable("msg_block2") : resDrawable("msg_block");
 
                                     otherItem.addSubItem(889301, icon, title).setOnClickListener(new View.OnClickListener() {
                                         @Override
@@ -11576,7 +12195,7 @@ try {
                                 try {
                                     if (!Main.cfg.b("gif_reuploader", true)) return;
                                     Object parent = param.args[0];
-                                    TLRPC.Document doc = (TLRPC.Document) param.args[1];
+                                    Object doc = param.args[1];
                                     MessageObject mo = parent instanceof MessageObject ? (MessageObject) parent : null;
                                     if (mo != null && doc != null && GifReuploader.needsReupload(mo, doc)) {
                                         param.setResult(null);
@@ -12473,40 +13092,56 @@ private void go() throws Exception {
 
                             // только блокировка рекламных запросов.
 
-                            if (methodHookParam.args != null && methodHookParam.args.length >= 1 && (methodHookParam.args[0] instanceof TLRPC.TL_messages_getOutboxReadDate)) {
+                            if (methodHookParam.args != null && methodHookParam.args.length >= 1 && isInst(methodHookParam.args[0], CLS_REQ_GET_OUTBOX_READ_DATE)) {
                                 try {
-                                    TLRPC.TL_messages_getOutboxReadDate req = (TLRPC.TL_messages_getOutboxReadDate) methodHookParam.args[0];
-                                        long reqDid = 0;
-                                        if (req.peer instanceof TLRPC.TL_inputPeerUser) reqDid = ((TLRPC.TL_inputPeerUser) req.peer).user_id;
-                                        else if (req.peer instanceof TLRPC.TL_inputPeerChat) reqDid = -((TLRPC.TL_inputPeerChat) req.peer).chat_id;
-                                        else if (req.peer instanceof TLRPC.TL_inputPeerChannel) reqDid = -1000000000000L - ((TLRPC.TL_inputPeerChannel) req.peer).channel_id;
-                                        else if (req.peer instanceof TLRPC.TL_inputPeerUserFromMessage) reqDid = ((TLRPC.TL_inputPeerUserFromMessage) req.peer).user_id;
-                                        else if (req.peer instanceof TLRPC.TL_inputPeerChannelFromMessage) reqDid = -1000000000000L - ((TLRPC.TL_inputPeerChannelFromMessage) req.peer).channel_id;
-                                        final long targetDid = reqDid;
-                                        final int targetMid = req.msg_id;
-                                        final RequestDelegate origDelegate = methodHookParam.args.length > 1 ? (RequestDelegate) methodHookParam.args[1] : null;
-                                        methodHookParam.args[1] = new RequestDelegate() {
-                                            @Override
-                                            public void run(TLObject response, TLRPC.TL_error error) {
-                                                if (response instanceof TLRPC.TL_outboxReadDate) {
-                                                    int date = ((TLRPC.TL_outboxReadDate) response).date;
-                                                    if (date > 0 && targetDid != 0 && targetMid > 0) {
-                                                        Main.saveReadDate(targetDid, targetMid, date);
+                                    Object req = methodHookParam.args[0];
+                                    Object reqPeer = gf(req, "peer");
+                                    long reqDid = 0;
+                                    if (isInst(reqPeer, CLS_INPUT_PEER_USER)) reqDid = gl(reqPeer, "user_id", 0L);
+                                    else if (isInst(reqPeer, CLS_INPUT_PEER_CHAT)) reqDid = -gl(reqPeer, "chat_id", 0L);
+                                    else if (isInst(reqPeer, CLS_INPUT_PEER_CHANNEL)) reqDid = -1000000000000L - gl(reqPeer, "channel_id", 0L);
+                                    else if (isInst(reqPeer, CLS_INPUT_PEER_USER_FROM_MSG)) reqDid = gl(reqPeer, "user_id", 0L);
+                                    else if (isInst(reqPeer, CLS_INPUT_PEER_CHANNEL_FROM_MSG)) reqDid = -1000000000000L - gl(reqPeer, "channel_id", 0L);
+                                    final long targetDid = reqDid;
+                                    final int targetMid = gi(req, "msg_id", 0);
+                                    final Object origDelegate = methodHookParam.args.length > 1 ? methodHookParam.args[1] : null;
+                                    Method origRunTmp = null;
+                                    if (origDelegate != null) {
+                                        for (Method om : origDelegate.getClass().getMethods()) {
+                                            if ("run".equals(om.getName()) && om.getParameterTypes().length == 2) {
+                                                origRunTmp = om;
+                                                break;
+                                            }
+                                        }
+                                        if (origRunTmp != null) origRunTmp.setAccessible(true);
+                                    }
+                                    final Method origRun = origRunTmp;
+                                    methodHookParam.args[1] = makeReqDelegate(new RespCb() {
+                                        @Override
+                                        public void run(Object response, Object error) {
+                                            if (isInst(response, CLS_OUTBOX_READ_DATE)) {
+                                                int date = gi(response, "date", 0);
+                                                if (date > 0 && targetDid != 0 && targetMid > 0) {
+                                                    Main.saveReadDate(targetDid, targetMid, date);
+                                                }
+                                                if (origDelegate != null && origRun != null) {
+                                                    try { origRun.invoke(origDelegate, response, error); } catch (Throwable ignored) {}
+                                                }
+                                            } else {
+                                                int savedDate = Main.getReadDate(targetDid, targetMid);
+                                                if (savedDate > 0) {
+                                                    Object fallback = newInst(CLS_OUTBOX_READ_DATE);
+                                                    sf(fallback, "date", Integer.valueOf(savedDate));
+                                                    if (origDelegate != null && origRun != null) {
+                                                        try { origRun.invoke(origDelegate, fallback, null); } catch (Throwable ignored) {}
                                                     }
-                                                    if (origDelegate != null) origDelegate.run(response, error);
-                                                } else {
-                                                    int savedDate = Main.getReadDate(targetDid, targetMid);
-                                                    if (savedDate > 0) {
-                                                        TLRPC.TL_outboxReadDate fallback = new TLRPC.TL_outboxReadDate();
-                                                        fallback.date = savedDate;
-                                                        if (origDelegate != null) origDelegate.run(fallback, null);
-                                                    } else {
-                                                        if (origDelegate != null) origDelegate.run(response, error);
-                                                    }
+                                                } else if (origDelegate != null && origRun != null) {
+                                                    try { origRun.invoke(origDelegate, response, error); } catch (Throwable ignored) {}
                                                 }
                                             }
-                                        };
-                                    } catch (Throwable ignored) {}
+                                        }
+                                    });
+                                } catch (Throwable ignored) {}
                             }
 
                         } catch (Throwable th) {
@@ -12565,22 +13200,22 @@ private void go() throws Exception {
 
                 }
 
-                final Class<?> cShortMsg = Main.resolveClass("org.telegram.tgnet.TLRPC$TL_updateShortMessage");
-                final Class<?> cShortChatMsg = Main.resolveClass("org.telegram.tgnet.TLRPC$TL_updateShortChatMessage");
-                final Class<?> cReadOutbox = Main.resolveClass("org.telegram.tgnet.tl.TL_update$TL_updateReadHistoryOutbox", "org.telegram.tgnet.TLRPC$TL_updateReadHistoryOutbox");
-                final Class<?> cReadChanOutbox = Main.resolveClass("org.telegram.tgnet.tl.TL_update$TL_updateReadChannelOutbox", "org.telegram.tgnet.TLRPC$TL_updateReadChannelOutbox");
-                final Class<?> cUserStatus = Main.resolveClass("org.telegram.tgnet.tl.TL_update$TL_updateUserStatus", "org.telegram.tgnet.TLRPC$TL_updateUserStatus");
-                final Class<?> cUserTyping = Main.resolveClass("org.telegram.tgnet.tl.TL_update$TL_updateUserTyping", "org.telegram.tgnet.TLRPC$TL_updateUserTyping");
-                final Class<?> cChatTyping = Main.resolveClass("org.telegram.tgnet.tl.TL_update$TL_updateChatUserTyping", "org.telegram.tgnet.TLRPC$TL_updateChatUserTyping");
-                final Class<?> cChanTyping = Main.resolveClass("org.telegram.tgnet.tl.TL_update$TL_updateChannelUserTyping", "org.telegram.tgnet.TLRPC$TL_updateChannelUserTyping");
+                final Class<?> cShortMsg = Main.resolveClass("org.telegram.tlgen.TLGen_Updates_updateShortMessage", "org.telegram.tgnet.TLRPC$TL_updateShortMessage");
+                final Class<?> cShortChatMsg = Main.resolveClass("org.telegram.tlgen.TLGen_Updates_updateShortChatMessage", "org.telegram.tgnet.TLRPC$TL_updateShortChatMessage");
+                final Class<?> cReadOutbox = Main.resolveClass("org.telegram.tlgen.TLGen_Update_updateReadHistoryOutbox", "org.telegram.tgnet.tl.TL_update$TL_updateReadHistoryOutbox", "org.telegram.tgnet.TLRPC$TL_updateReadHistoryOutbox");
+                final Class<?> cReadChanOutbox = Main.resolveClass("org.telegram.tlgen.TLGen_Update_updateReadChannelOutbox", "org.telegram.tgnet.tl.TL_update$TL_updateReadChannelOutbox", "org.telegram.tgnet.TLRPC$TL_updateReadChannelOutbox");
+                final Class<?> cUserStatus = Main.resolveClass("org.telegram.tlgen.TLGen_Update_updateUserStatus", "org.telegram.tgnet.tl.TL_update$TL_updateUserStatus", "org.telegram.tgnet.TLRPC$TL_updateUserStatus");
+                final Class<?> cUserTyping = Main.resolveClass("org.telegram.tlgen.TLGen_Update_updateUserTyping", "org.telegram.tgnet.tl.TL_update$TL_updateUserTyping", "org.telegram.tgnet.TLRPC$TL_updateUserTyping");
+                final Class<?> cChatTyping = Main.resolveClass("org.telegram.tlgen.TLGen_Update_updateChatUserTyping", "org.telegram.tgnet.tl.TL_update$TL_updateChatUserTyping", "org.telegram.tgnet.TLRPC$TL_updateChatUserTyping");
+                final Class<?> cChanTyping = Main.resolveClass("org.telegram.tlgen.TLGen_Update_updateChannelUserTyping", "org.telegram.tgnet.tl.TL_update$TL_updateChannelUserTyping", "org.telegram.tgnet.TLRPC$TL_updateChannelUserTyping");
                 final Class<?> cEditMsg = Main.CLS_EDIT_MSG;
                 final Class<?> cEditChanMsg = Main.CLS_EDIT_CHAN_MSG;
                 final Class<?> cBotReact = Main.resolveClass("org.telegram.tgnet.tl.TL_update$TL_updateBotMessageReaction", "org.telegram.tgnet.TLRPC$TL_updateBotMessageReaction");
-                final Class<?> cMsgReact = Main.resolveClass("org.telegram.tgnet.tl.TL_update$TL_updateMessageReactions", "org.telegram.tgnet.TLRPC$TL_updateMessageReactions");
-                final Class<?> cNewMsg = Main.resolveClass("org.telegram.tgnet.tl.TL_update$TL_updateNewMessage", "org.telegram.tgnet.TLRPC$TL_updateNewMessage");
-                final Class<?> cNewChanMsg = Main.resolveClass("org.telegram.tgnet.tl.TL_update$TL_updateNewChannelMessage", "org.telegram.tgnet.TLRPC$TL_updateNewChannelMessage");
-                final Class<?> cStOnline = Main.resolveClass("org.telegram.tgnet.TLRPC$TL_userStatusOnline");
-                final Class<?> cStOffline = Main.resolveClass("org.telegram.tgnet.TLRPC$TL_userStatusOffline");
+                final Class<?> cMsgReact = Main.resolveClass("org.telegram.tlgen.TLGen_Update_updateMessageReactions", "org.telegram.tgnet.tl.TL_update$TL_updateMessageReactions", "org.telegram.tgnet.TLRPC$TL_updateMessageReactions");
+                final Class<?> cNewMsg = Main.resolveClass("org.telegram.tlgen.TLGen_Update_updateNewMessage", "org.telegram.tgnet.tl.TL_update$TL_updateNewMessage", "org.telegram.tgnet.TLRPC$TL_updateNewMessage");
+                final Class<?> cNewChanMsg = Main.resolveClass("org.telegram.tlgen.TLGen_Update_updateNewChannelMessage", "org.telegram.tgnet.tl.TL_update$TL_updateNewChannelMessage", "org.telegram.tgnet.TLRPC$TL_updateNewChannelMessage");
+                final Class<?> cStOnline = Main.CLS_STATUS_ONLINE;
+                final Class<?> cStOffline = Main.CLS_STATUS_OFFLINE;
 
                 this.hooks.add(XposedBridge.hookMethod(method, new XC_MethodHook() {
 
@@ -12651,8 +13286,8 @@ private void go() throws Exception {
                             } else if (ac == cReadOutbox) {
                                 try {
                                     now = ConnectionsManager.getInstance(UserConfig.selectedAccount).getCurrentTime();
-                                    TLRPC.Peer peer = (TLRPC.Peer) Main.gf(arg, "peer");
-                                    long did = peer != null ? (peer.user_id != 0 ? peer.user_id : (peer.chat_id != 0 ? -peer.chat_id : -1000000000000L - peer.channel_id)) : 0;
+                                    Object peer = Main.gf(arg, "peer");
+                                    long did = peer != null ? (gl(peer, "user_id", 0L) != 0 ? gl(peer, "user_id", 0L) : (gl(peer, "chat_id", 0L) != 0 ? -gl(peer, "chat_id", 0L) : -1000000000000L - gl(peer, "channel_id", 0L))) : 0;
                                     int maxId = ((Number) Main.gf(arg, "max_id")).intValue();
                                     if (did > 0) {
                                         Main.presenceRecord(did, now);
@@ -12783,9 +13418,9 @@ private void go() throws Exception {
 
                                             Object fromId = Main.gf(next, "from_id");
 
-                                            if (fromId instanceof TLRPC.Peer) {
+                                            if (isInst(fromId, CLS_PEER)) {
 
-                                                Main.presenceRecord(((TLRPC.Peer) fromId).user_id, now);
+                                                Main.presenceRecord(gl(fromId, "user_id", 0L), now);
 
                                             }
 
@@ -12795,8 +13430,8 @@ private void go() throws Exception {
 
                                     } else if (nc == cReadOutbox) {
                                         try {
-                                            TLRPC.Peer peer = (TLRPC.Peer) Main.gf(next, "peer");
-                                            long did = peer != null ? (peer.user_id != 0 ? peer.user_id : (peer.chat_id != 0 ? -peer.chat_id : -1000000000000L - peer.channel_id)) : 0;
+                                            Object peer = Main.gf(next, "peer");
+                                            long did = peer != null ? (gl(peer, "user_id", 0L) != 0 ? gl(peer, "user_id", 0L) : (gl(peer, "chat_id", 0L) != 0 ? -gl(peer, "chat_id", 0L) : -1000000000000L - gl(peer, "channel_id", 0L))) : 0;
                                             int maxId = ((Number) Main.gf(next, "max_id")).intValue();
                                             if (did > 0) {
                                                 Main.presenceRecord(did, now);
@@ -12816,30 +13451,33 @@ private void go() throws Exception {
                                     } else if (nc == cEditMsg || nc == cEditChanMsg) {
                                         try {
                                             Object msg = Main.gf(next, "message");
-                                            if (msg instanceof TLRPC.Message) {
-                                                TLRPC.Message m = (TLRPC.Message) msg;
-                                                if (!m.out) {
+                                            if (isInst(msg, CLS_MESSAGE)) {
+                                                if (!gb(msg, "out", false)) {
                                                     long uid = 0;
-                                                    if (m.from_id instanceof TLRPC.TL_peerUser) {
-                                                        uid = m.from_id.user_id;
-                                                    } else if (m.peer_id instanceof TLRPC.TL_peerUser) {
-                                                        uid = m.peer_id.user_id;
+                                                    Object mFrom = gf(msg, "from_id");
+                                                    Object mPeer = gf(msg, "peer_id");
+                                                    if (isInst(mFrom, CLS_PEER_USER)) {
+                                                        uid = gl(mFrom, "user_id", 0L);
+                                                    } else if (isInst(mPeer, CLS_PEER_USER)) {
+                                                        uid = gl(mPeer, "user_id", 0L);
                                                     }
                                                     if (uid > 0) {
-                                                        Main.presenceRecord(uid, m.edit_date > 0 ? m.edit_date : (m.date > 0 ? m.date : now));
+                                                        int ed = gi(msg, "edit_date", 0);
+                                                        int dt = gi(msg, "date", 0);
+                                                        Main.presenceRecord(uid, ed > 0 ? ed : (dt > 0 ? dt : now));
                                                     }
                                                 }
                                             }
                                         } catch (Exception e) {}
                                     } else if (nc == cBotReact) {
                                         try {
-                                            TLRPC.Peer peer = (TLRPC.Peer) Main.gf(next, "peer");
+                                            Object peer = Main.gf(next, "peer");
                                             long uid = 0;
                                             Object actor = Main.gf(next, "actor");
-                                            if (actor instanceof TLRPC.Peer) {
-                                                uid = ((TLRPC.Peer) actor).user_id;
-                                            } else if (peer != null && peer.user_id > 0) {
-                                                uid = peer.user_id;
+                                            if (isInst(actor, CLS_PEER)) {
+                                                uid = gl(actor, "user_id", 0L);
+                                            } else if (peer != null && gl(peer, "user_id", 0L) > 0) {
+                                                uid = gl(peer, "user_id", 0L);
                                             }
                                             int date = ((Number) Main.gf(next, "date")).intValue();
                                             if (uid > 0) {
@@ -12854,11 +13492,11 @@ private void go() throws Exception {
                                                 for (Object r : (ArrayList) recent) {
                                                     if (r == null) continue;
                                                     Object rp = Main.gf(r, "peer_id");
-                                                    if (rp instanceof TLRPC.TL_peerUser && ((TLRPC.TL_peerUser) rp).user_id > 0) {
+                                                    if (isInst(rp, CLS_PEER_USER) && gl(rp, "user_id", 0L) > 0) {
                                                         int rDate = 0;
                                                         try { rDate = ((Number) Main.gf(r, "date")).intValue(); } catch (Exception ignored) {}
                                                         if (rDate > 0) {
-                                                            Main.presenceRecord(((TLRPC.TL_peerUser) rp).user_id, rDate);
+                                                            Main.presenceRecord(gl(rp, "user_id", 0L), rDate);
                                                         }
                                                     }
                                                 }
@@ -12870,29 +13508,22 @@ private void go() throws Exception {
 
                                             Object msg = Main.gf(next, "message");
 
-                                            if (msg instanceof TLRPC.Message) {
+                                            if (isInst(msg, CLS_MESSAGE)) {
 
-                                                TLRPC.Message m = (TLRPC.Message) msg;
-
-                                                boolean out = false;
-
-                                                try {
-
-                                                    out = m.out;
-
-                                                } catch (Exception e6) {
-
-                                                }
+                                                boolean out = gb(msg, "out", false);
 
                                                 if (!out) {
                                                     long uid = 0;
-                                                    if (m.from_id instanceof TLRPC.TL_peerUser && m.from_id.user_id > 0) {
-                                                        uid = m.from_id.user_id;
-                                                    } else if (m.peer_id instanceof TLRPC.TL_peerUser && m.peer_id.user_id > 0) {
-                                                        uid = m.peer_id.user_id;
+                                                    Object mFrom = gf(msg, "from_id");
+                                                    Object mPeer = gf(msg, "peer_id");
+                                                    if (isInst(mFrom, CLS_PEER_USER) && gl(mFrom, "user_id", 0L) > 0) {
+                                                        uid = gl(mFrom, "user_id", 0L);
+                                                    } else if (isInst(mPeer, CLS_PEER_USER) && gl(mPeer, "user_id", 0L) > 0) {
+                                                        uid = gl(mPeer, "user_id", 0L);
                                                     }
                                                     if (uid > 0) {
-                                                        Main.presenceRecord(uid, m.date > 0 ? m.date : now);
+                                                        int mDt = gi(msg, "date", 0);
+                                                        Main.presenceRecord(uid, mDt > 0 ? mDt : now);
                                                     }
                                                 }
 
@@ -13107,8 +13738,8 @@ private void go() throws Exception {
                     if (lastFrag instanceof ChatActivity) {
                         ChatActivity ca = (ChatActivity) lastFrag;
                         long caDid = ca.getDialogId();
-                        TLRPC.Chat caChat = ca.getCurrentChat();
-                        boolean isChan = caChat != null && ChatObject.isChannel(caChat);
+                        Object caChat = getCurrentChatCompat(ca);
+                        boolean isChan = caChat != null && chatIsChannel(caChat);
                         if (caDid != 0 && caDid != 489000L && !isChan && ca.messages != null) {
                             HashSet<Integer> unresolvedSet = new HashSet<>(unresolvedIds);
                             for (MessageObject mo : ca.messages) {
@@ -13148,8 +13779,8 @@ private void go() throws Exception {
                             boolean isChan = false;
                             if (foundDid < 0) {
                                 try {
-                                    TLRPC.Chat ch = mc.getChat(Long.valueOf(-foundDid));
-                                    if (ch != null && ChatObject.isChannel(ch)) isChan = true;
+                                    Object ch = getChatCompat(mc, -foundDid);
+                                    if (ch != null && chatIsChannel(ch)) isChan = true;
                                 } catch (Throwable ignored) {}
                             }
                             if (!isChan) {
@@ -13608,12 +14239,12 @@ private void go() throws Exception {
                             }
 
                             long argChannelId = ((Number) methodHookParam.args[1]).longValue();
-                            TLRPC.Chat currentChat = chatActivity.getCurrentChat();
+                            Object currentChat = getCurrentChatCompat(chatActivity);
                             if (argChannelId != 0) {
-                                boolean matchesChannel = (dialogId == -argChannelId || dialogId == -1000000000000L - argChannelId || (currentChat != null && currentChat.id == argChannelId));
+                                boolean matchesChannel = (dialogId == -argChannelId || dialogId == -1000000000000L - argChannelId || (currentChat != null && gl(currentChat, "id", 0L) == argChannelId));
                                 if (!matchesChannel) return;
                             } else {
-                                if (currentChat != null && ChatObject.isChannel(currentChat)) return;
+                                if (currentChat != null && chatIsChannel(currentChat)) return;
                             }
 
                             HashSet<Integer> chatMids = null;
@@ -13723,14 +14354,15 @@ private void go() throws Exception {
                                 }
                                 MessageObject mo = (MessageObject) obj;
                                 int mid = mo.getId();
-                                boolean isEmpty = mo.type < 0 || mo.messageOwner instanceof TLRPC.TL_messageEmpty;
-                                boolean isClear = mo.messageOwner != null && mo.messageOwner.action instanceof TLRPC.TL_messageActionHistoryClear;
+                                Object moOwn = getMessageOwnerCompat(mo);
+                                boolean isEmpty = mo.type < 0 || isInst(moOwn, CLS_MESSAGE_EMPTY);
+                                boolean isClear = moOwn != null && isInst(gf(moOwn, "action"), CLS_ACTION_HISTORY_CLEAR);
                                 boolean isWipe = isEmpty || isClear;
                                 if (isWipe || (did > 0L && mid > 0 && mo.messageOwner != null && (mo.deleted || mo.messageOwner.edit_date == 0))) {
                                     Log.i(TAG, "[DEL] replaceMO did=" + did + " mid=" + mid + " type=" + mo.type
                                             + " del=" + mo.deleted
                                             + " owner=" + (mo.messageOwner != null ? mo.messageOwner.getClass().getSimpleName() : "null")
-                                            + " act=" + (mo.messageOwner != null && mo.messageOwner.action != null ? mo.messageOwner.action.getClass().getSimpleName() : "none")
+                                            + " act=" + (moOwn != null && gf(moOwn, "action") != null ? gf(moOwn, "action").getClass().getSimpleName() : "none")
                                             + " wipe=" + isWipe
                                             + " msgLen=" + (mo.messageOwner != null && mo.messageOwner.message != null ? mo.messageOwner.message.length() : -1));
                                 }
@@ -13778,25 +14410,25 @@ private void go() throws Exception {
                                     ArrayList keep = null;
                                     for (int i = 0, n = list.size(); i < n; i++) {
                                         Object obj = list.get(i);
-                                        if (!(obj instanceof TLRPC.Message)) {
+                                        if (!isInst(obj, CLS_MESSAGE)) {
                                             if (keep != null) keep.add(obj);
                                             continue;
                                         }
-                                        TLRPC.Message msg = (TLRPC.Message) obj;
-                                        boolean isWipe = (msg instanceof TLRPC.TL_messageEmpty) || (msg.action instanceof TLRPC.TL_messageActionHistoryClear);
-                                        if (isWipe && msg.id > 0) {
+                                        boolean isWipe = isInst(obj, CLS_MESSAGE_EMPTY) || isInst(gf(obj, "action"), CLS_ACTION_HISTORY_CLEAR);
+                                        int msgId = gi(obj, "id", 0);
+                                        if (isWipe && msgId > 0) {
                                             long did = 0L;
-                                            try { did = MessageObject.getDialogId(msg); } catch (Throwable ignored) {}
+                                            try { did = Main.msgGetDialogIdCompat(obj); } catch (Throwable ignored) {}
                                             if (did != 0L && did != 489000L && !Main.purgeDialogs.contains(Long.valueOf(did))
                                                     && (Main.cfg.b("save_bot_chats", false) || !Main.isBotDialog(did))
-                                                    && !DeletionBypass.consumeStorage(did, msg.id)) {
-                                                Log.i(TAG, "[DEL] putMsg blocked did=" + did + " mid=" + msg.id + " cls=" + msg.getClass().getSimpleName());
+                                                    && !DeletionBypass.consumeStorage(did, msgId)) {
+                                                Log.i(TAG, "[DEL] putMsg blocked did=" + did + " mid=" + msgId + " cls=" + obj.getClass().getSimpleName());
                                                 if (keep == null) {
                                                     keep = new ArrayList();
                                                     for (int j = 0; j < i; j++) keep.add(list.get(j));
                                                 }
-                                                Main.addDeleted(did, Collections.singletonList(Integer.valueOf(msg.id)));
-                                                saveDeletedBatch(did, Collections.singletonList(Integer.valueOf(msg.id)));
+                                                Main.addDeleted(did, Collections.singletonList(Integer.valueOf(msgId)));
+                                                saveDeletedBatch(did, Collections.singletonList(Integer.valueOf(msgId)));
                                                 continue;
                                             }
                                         }
@@ -13826,7 +14458,7 @@ private void go() throws Exception {
             } catch (Throwable ignored) {}
             final Field fMcAcc = mcAccTmp;
             try {
-                Method mPutChat = MessagesController.class.getDeclaredMethod("putChat", TLRPC.Chat.class, Boolean.TYPE);
+                Method mPutChat = MessagesController.class.getDeclaredMethod("putChat", CLS_CHAT, Boolean.TYPE);
                 this.hooks.add(XposedBridge.hookMethod(mPutChat, new XC_MethodHook() {
                     @Override
                     public void afterHookedMethod(XC_MethodHook.MethodHookParam param) {
@@ -13834,13 +14466,14 @@ private void go() throws Exception {
                             if (!Main.cfg.b("track_channel_title", false)) {
                                 return;
                             }
-                            TLRPC.Chat chat = (TLRPC.Chat) param.args[0];
-                            if (chat != null && ChatObject.isChannel(chat) && !chat.megagroup && chat.title != null && !chat.title.isEmpty()) {
+                            Object chat = param.args[0];
+                            String title = chat != null ? gs(chat, "title") : null;
+                            if (chat != null && chatIsChannel(chat) && !gb(chat, "megagroup", false) && title != null && !title.isEmpty()) {
                                 int acc = UserConfig.selectedAccount;
                                 if (fMcAcc != null && param.thisObject != null) {
                                     try { acc = fMcAcc.getInt(param.thisObject); } catch (Throwable ignored) {}
                                 }
-                                Main.onChannelTitleSeen(acc, chat.id, chat.title);
+                                Main.onChannelTitleSeen(acc, gl(chat, "id", 0L), title);
                             }
                         } catch (Throwable ignored) {}
                     }
@@ -13867,10 +14500,10 @@ private void go() throws Exception {
                             }
                             for (int i = 0, n = chats.size(); i < n; i++) {
                                 Object o = chats.get(i);
-                                if (o instanceof TLRPC.Chat) {
-                                    TLRPC.Chat chat = (TLRPC.Chat) o;
-                                    if (ChatObject.isChannel(chat) && !chat.megagroup && chat.title != null && !chat.title.isEmpty()) {
-                                        Main.onChannelTitleSeen(acc, chat.id, chat.title);
+                                if (isInst(o, CLS_CHAT)) {
+                                    String title = gs(o, "title");
+                                    if (chatIsChannel(o) && !gb(o, "megagroup", false) && title != null && !title.isEmpty()) {
+                                        Main.onChannelTitleSeen(acc, gl(o, "id", 0L), title);
                                     }
                                 }
                             }
@@ -13891,36 +14524,39 @@ private void go() throws Exception {
                                 return;
                             }
                             MessageObject mo = (MessageObject) param.thisObject;
-                            if (mo == null || mo.messageOwner == null || !(mo.messageOwner.action instanceof TLRPC.TL_messageActionChatEditTitle)) {
+                            Object moOwn = getMessageOwnerCompat(mo);
+                            Object moAct = moOwn != null ? gf(moOwn, "action") : null;
+                            if (moOwn == null || !isInst(moAct, CLS_ACTION_CHAT_EDIT_TITLE)) {
                                 return;
                             }
-                            if (mo.messageOwner.peer_id == null || mo.messageOwner.peer_id.channel_id == 0L) {
+                            Object moPeer = gf(moOwn, "peer_id");
+                            long cid = moPeer != null ? gl(moPeer, "channel_id", 0L) : 0L;
+                            if (cid == 0L) {
                                 return;
                             }
-                            long cid = mo.messageOwner.peer_id.channel_id;
-                            String newTitle = mo.messageOwner.action.title;
+                            String newTitle = gs(moAct, "title");
                             if (newTitle == null || newTitle.isEmpty()) {
                                 return;
                             }
-                            TLRPC.Chat chat = null;
+                            Object chat = null;
                             try {
                                 if (param.args != null && param.args.length > 1 && param.args[1] instanceof java.util.AbstractMap) {
                                     Object cObj = ((java.util.AbstractMap) param.args[1]).get(Long.valueOf(cid));
-                                    if (cObj instanceof TLRPC.Chat) {
-                                        chat = (TLRPC.Chat) cObj;
+                                    if (isInst(cObj, CLS_CHAT)) {
+                                        chat = cObj;
                                     }
                                 }
                                 if (chat == null && param.args != null && param.args.length > 3 && param.args[3] instanceof LongSparseArray) {
                                     Object cObj = ((LongSparseArray) param.args[3]).get(cid);
-                                    if (cObj instanceof TLRPC.Chat) {
-                                        chat = (TLRPC.Chat) cObj;
+                                    if (isInst(cObj, CLS_CHAT)) {
+                                        chat = cObj;
                                     }
                                 }
                                 if (chat == null) {
-                                    chat = MessagesController.getInstance(mo.currentAccount).getChat(Long.valueOf(cid));
+                                    chat = getChatCompat(MessagesController.getInstance(mo.currentAccount), cid);
                                 }
                             } catch (Throwable ignored) {}
-                            if (chat != null && (!ChatObject.isChannel(chat) || chat.megagroup)) {
+                            if (chat != null && (!chatIsChannel(chat) || gb(chat, "megagroup", false))) {
                                 return;
                             }
                             String oldTitle = Main.findPrevChannelTitle(cid, mo.getId(), newTitle);
@@ -13964,10 +14600,10 @@ private void go() throws Exception {
                             if ((Main.cfg.b("presence_track", false) || Main.cfg.b("save_last_online", false))
                                     && mo != null && !mo.isDateObject && !mo.isOutOwner()
                                     && mo.messageOwner != null && mo.messageOwner.id > 0 && mo.messageOwner.date > 0
-                                    && (mo.messageOwner.from_id instanceof TLRPC.TL_peerUser)
-                                    && mo.messageOwner.from_id.user_id > 0) {
+                                    && isInst(gf(getMessageOwnerCompat(mo), "from_id"), CLS_PEER_USER)
+                                    && gl(gf(getMessageOwnerCompat(mo), "from_id"), "user_id", 0L) > 0) {
                                 long ts = mo.messageOwner.edit_date > mo.messageOwner.date ? mo.messageOwner.edit_date : mo.messageOwner.date;
-                                Main.presenceRecord(mo.messageOwner.from_id.user_id, ts);
+                                Main.presenceRecord(gl(gf(getMessageOwnerCompat(mo), "from_id"), "user_id", 0L), ts);
                             }
                         } catch (Throwable t) {}
                     }
@@ -14026,11 +14662,15 @@ private void go() throws Exception {
                 return false;
             }
             try {
-                MessageObject.GroupedMessages group = cell != null ? cell.getCurrentMessagesGroup() : null;
-                if (group != null && group.messages != null && !group.messages.isEmpty()) {
-                    for (MessageObject m : group.messages) {
-                        if (m != null && (m.deleted || Main.isDeletedMsg(m))) {
-                            return true;
+                Object group = cell != null ? cell.getCurrentMessagesGroup() : null;
+                ArrayList<Object> gMsgs = group != null ? gList(group, "messages") : null;
+                if (gMsgs != null && !gMsgs.isEmpty()) {
+                    for (Object moItem : gMsgs) {
+                        if (moItem instanceof MessageObject) {
+                            MessageObject m = (MessageObject) moItem;
+                            if (m.deleted || Main.isDeletedMsg(m)) {
+                                return true;
+                            }
                         }
                     }
                     return false;
@@ -14553,7 +15193,7 @@ private void go() throws Exception {
 
             try {
 
-                this.hooks.add(XposedBridge.hookMethod(MessageObject.class.getDeclaredMethod("canDeleteMessage", Boolean.TYPE, TLRPC.Chat.class), new XC_MethodHook() {
+                this.hooks.add(XposedBridge.hookMethod(MessageObject.class.getDeclaredMethod("canDeleteMessage", Boolean.TYPE, CLS_CHAT), new XC_MethodHook() {
 
                     public void beforeHookedMethod(XC_MethodHook.MethodHookParam methodHookParam) {
 
@@ -14618,7 +15258,7 @@ private void go() throws Exception {
                     if ("createMenu".equals(m.getName())) {
                         m.setAccessible(true);
                         this.hooks.add(XposedBridge.hookMethod(m, new XC_MethodHook() {
-                            private final ThreadLocal<List<TLRPC.Message>> hiddenTL = new ThreadLocal<>();
+                            private final ThreadLocal<List<Object>> hiddenTL = new ThreadLocal<>();
                             private Boolean origReadDatesPrivate = null;
                             private Integer origExpirePeriod = null;
 
@@ -14630,10 +15270,10 @@ private void go() throws Exception {
                                         HookManager.this.currentCa = ca;
                                         if (fUInfo != null) {
                                             try {
-                                                TLRPC.UserFull uf = (TLRPC.UserFull) fUInfo.get(ca);
-                                                if (uf != null && uf.read_dates_private) {
-                                                    origReadDatesPrivate = Boolean.valueOf(uf.read_dates_private);
-                                                    uf.read_dates_private = false;
+                                                Object uf = fUInfo.get(ca);
+                                                if (uf != null && gb(uf, "read_dates_private", false)) {
+                                                    origReadDatesPrivate = Boolean.TRUE;
+                                                    sf(uf, "read_dates_private", Boolean.FALSE);
                                                 }
                                             } catch (Throwable ignored) {}
                                         }
@@ -14650,14 +15290,14 @@ private void go() throws Exception {
                                     }
                                     if (!Main.cfg.b("bypass_noforward", false)) return;
                                     if (param.args != null) {
-                                        List<TLRPC.Message> hidden = null;
+                                        List<Object> hidden = null;
                                         for (Object a : param.args) {
                                             if (a instanceof MessageObject) {
-                                                MessageObject mo = (MessageObject) a;
-                                                if (mo.messageOwner != null && mo.messageOwner.noforwards) {
+                                                Object own = getMessageOwnerCompat((MessageObject) a);
+                                                if (own != null && gb(own, "noforwards", false)) {
                                                     if (hidden == null) hidden = new ArrayList<>();
-                                                    mo.messageOwner.noforwards = false;
-                                                    hidden.add(mo.messageOwner);
+                                                    sf(own, "noforwards", Boolean.FALSE);
+                                                    hidden.add(own);
                                                 }
                                             }
                                         }
@@ -14675,9 +15315,9 @@ private void go() throws Exception {
                                         if (origReadDatesPrivate != null) {
                                             if (fUInfo != null) {
                                                 try {
-                                                    TLRPC.UserFull uf = (TLRPC.UserFull) fUInfo.get(caRef);
+                                                    Object uf = fUInfo.get(caRef);
                                                     if (uf != null) {
-                                                        uf.read_dates_private = origReadDatesPrivate.booleanValue();
+                                                        sf(uf, "read_dates_private", origReadDatesPrivate);
                                                     }
                                                 } catch (Throwable ignored) {}
                                             }
@@ -14712,7 +15352,7 @@ private void go() throws Exception {
                                                     ViewGroup popupLayout = findActionBarPopupWindowLayout(contentView);
                                                     if (popupLayout != null) {
                                                         org.telegram.ui.ActionBar.ActionBarMenuSubItem restoreItem = new org.telegram.ui.ActionBar.ActionBarMenuSubItem(chatAct.getParentActivity(), true, true);
-                                                        restoreItem.setTextAndIcon(tr("Восстановить из облака","Restore from cloud"), R.drawable.msg_retry);
+                                                        restoreItem.setTextAndIcon(tr("Восстановить из облака","Restore from cloud"), resDrawable("msg_retry"));
                                                         restoreItem.setOnClickListener(new View.OnClickListener() {
                                                             @Override
                                                             public void onClick(View v) {
@@ -14728,11 +15368,11 @@ private void go() throws Exception {
                                             }
                                         }
                                     }
-                                    List<TLRPC.Message> hidden = hiddenTL.get();
+                                    List<Object> hidden = hiddenTL.get();
                                     if (hidden != null) {
                                         hiddenTL.remove();
-                                        for (TLRPC.Message msg : hidden) {
-                                            if (msg != null) msg.noforwards = true;
+                                        for (Object msg : hidden) {
+                                            if (msg != null) sf(msg, "noforwards", Boolean.TRUE);
                                         }
                                     }
                                 } catch (Throwable t) {
@@ -14790,25 +15430,25 @@ private void go() throws Exception {
                     if ("fillMessageMenu".equals(name) || "processSelectedOption".equals(name) || "addToSelectedMessages".equals(name) || "openForward".equals(name)) {
                         m.setAccessible(true);
                         this.hooks.add(XposedBridge.hookMethod(m, new XC_MethodHook() {
-                            private final ThreadLocal<java.util.ArrayDeque<List<TLRPC.Message>>> hiddenStack = new ThreadLocal<>();
+                            private final ThreadLocal<java.util.ArrayDeque<List<Object>>> hiddenStack = new ThreadLocal<>();
 
                             @Override
                             public void beforeHookedMethod(MethodHookParam param) {
                                 try {
                                     if (!Main.cfg.b("bypass_noforward", false)) return;
-                                    List<TLRPC.Message> hidden = new ArrayList<>();
+                                    List<Object> hidden = new ArrayList<>();
                                     if (param.args != null) {
                                         for (Object a : param.args) {
                                             if (a instanceof MessageObject) {
-                                                MessageObject mo = (MessageObject) a;
-                                                if (mo.messageOwner != null && mo.messageOwner.noforwards) {
-                                                    mo.messageOwner.noforwards = false;
-                                                    hidden.add(mo.messageOwner);
+                                                Object own = getMessageOwnerCompat((MessageObject) a);
+                                                if (own != null && gb(own, "noforwards", false)) {
+                                                    sf(own, "noforwards", Boolean.FALSE);
+                                                    hidden.add(own);
                                                 }
                                             }
                                         }
                                     }
-                                    java.util.ArrayDeque<List<TLRPC.Message>> st = hiddenStack.get();
+                                    java.util.ArrayDeque<List<Object>> st = hiddenStack.get();
                                     if (st == null) {
                                         st = new java.util.ArrayDeque<>();
                                         hiddenStack.set(st);
@@ -14820,11 +15460,11 @@ private void go() throws Exception {
                             @Override
                             public void afterHookedMethod(MethodHookParam param) {
                                 try {
-                                    java.util.ArrayDeque<List<TLRPC.Message>> st = hiddenStack.get();
+                                    java.util.ArrayDeque<List<Object>> st = hiddenStack.get();
                                     if (st != null && !st.isEmpty()) {
-                                        List<TLRPC.Message> hidden = st.pop();
-                                        for (TLRPC.Message msg : hidden) {
-                                            if (msg != null) msg.noforwards = true;
+                                        List<Object> hidden = st.pop();
+                                        for (Object msg : hidden) {
+                                            if (msg != null) sf(msg, "noforwards", Boolean.TRUE);
                                         }
                                         if (st.isEmpty()) hiddenStack.remove();
                                     }
@@ -14912,15 +15552,16 @@ private void go() throws Exception {
                 selectedMsg.deleted = false;
 
                 // 2. Fetch original from server
-                boolean isChannel = (did < -1000000000000L) || (ca.getCurrentChat() != null && ChatObject.isChannel(ca.getCurrentChat()));
+                Object curChat = getCurrentChatCompat(ca);
+                boolean isChannel = (did < -1000000000000L) || (curChat != null && chatIsChannel(curChat));
                 if (isChannel) {
-                    long channelId = ca.getCurrentChat() != null ? ca.getCurrentChat().id : (-did - 1000000000000L);
-                    TLRPC.TL_channels_getMessages req = new TLRPC.TL_channels_getMessages();
-                    req.channel = MessagesController.getInstance(account).getInputChannel(channelId);
-                    req.id.add(Integer.valueOf(mid));
-                    ConnectionsManager.getInstance(account).sendRequest(req, new RequestDelegate() {
+                    long channelId = curChat != null ? gl(curChat, "id", 0L) : (-did - 1000000000000L);
+                    Object req = newInst(CLS_REQ_CH_GET_MESSAGES);
+                    sf(req, "channel", getInputChannelByIdCompat(MessagesController.getInstance(account), channelId));
+                    addGetMsgId(req, mid);
+                    sendReqCompat(ConnectionsManager.getInstance(account), req, new RespCb() {
                         @Override
-                        public void run(final TLObject response, final TLRPC.TL_error error) {
+                        public void run(final Object response, final Object error) {
                             AndroidUtilities.runOnUIThread(new Runnable() {
                                 @Override
                                 public void run() {
@@ -14930,11 +15571,11 @@ private void go() throws Exception {
                         }
                     });
                 } else {
-                    TLRPC.TL_messages_getMessages req = new TLRPC.TL_messages_getMessages();
-                    req.id.add(Integer.valueOf(mid));
-                    ConnectionsManager.getInstance(account).sendRequest(req, new RequestDelegate() {
+                    Object req = newInst(CLS_REQ_MSG_GET_MESSAGES);
+                    addGetMsgId(req, mid);
+                    sendReqCompat(ConnectionsManager.getInstance(account), req, new RespCb() {
                         @Override
-                        public void run(final TLObject response, final TLRPC.TL_error error) {
+                        public void run(final Object response, final Object error) {
                             AndroidUtilities.runOnUIThread(new Runnable() {
                                 @Override
                                 public void run() {
@@ -14949,18 +15590,18 @@ private void go() throws Exception {
             }
         }
 
-        private static void handleCloudRestoreResponse(ChatActivity ca, MessageObject selectedMsg, TLObject response, TLRPC.TL_error error, long did, int mid, int account) {
+        private static void handleCloudRestoreResponse(ChatActivity ca, MessageObject selectedMsg, Object response, Object error, long did, int mid, int account) {
             try {
-                if (response instanceof TLRPC.messages_Messages) {
-                    TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
-                    if (res.messages != null && !res.messages.isEmpty()) {
-                        TLRPC.Message srvMsg = res.messages.get(0);
-                        if (srvMsg instanceof TLRPC.TL_message) {
-                            srvMsg.dialog_id = did;
-                            ArrayList<TLRPC.Message> arr = new ArrayList<>();
+                if (isInst(response, CLS_MESSAGES_MESSAGES)) {
+                    ArrayList<Object> msgs = gList(response, "messages");
+                    if (msgs != null && !msgs.isEmpty()) {
+                        Object srvMsg = msgs.get(0);
+                        if (isInst(srvMsg, CLS_TL_MESSAGE)) {
+                            sf(srvMsg, "dialog_id", Long.valueOf(did));
+                            ArrayList<Object> arr = new ArrayList<>();
                             arr.add(srvMsg);
-                            MessagesStorage.getInstance(account).putMessages(arr, false, true, false, 0, false, 0, 0);
-                            selectedMsg.messageOwner = srvMsg;
+                            putMessagesCompat(account, arr, false, true, false, 0, false, 0, 0);
+                            setMessageOwnerCompat(selectedMsg, srvMsg);
                             selectedMsg.deleted = false;
                         }
                     }
@@ -15349,7 +15990,7 @@ private void go() throws Exception {
 
                         Object ccObj = Main.gf(methodHookParam.thisObject, "currentChat");
 
-                        TLRPC.Chat currentChat = ccObj instanceof TLRPC.Chat ? (TLRPC.Chat) ccObj : null;
+                        Object currentChat = isInst(ccObj, CLS_CHAT) ? ccObj : null;
 
                         for (int size = sparseArray.size() - 1; size >= 0; size--) {
 
@@ -15381,7 +16022,7 @@ private void go() throws Exception {
 
                                     try {
 
-                                        if (!val.canDeleteMessage(isScheduled, currentChat)) {
+                                        if (!canDeleteMessageCompat(val, isScheduled, currentChat)) {
 
                                             Object cntObj = Main.gf(methodHookParam.thisObject, "cantDeleteMessagesCount");
 
@@ -15505,7 +16146,7 @@ private void go() throws Exception {
 
                                 try {
 
-                                    arrayList.add(0, Integer.valueOf(R.drawable.menu_premium_clock));
+                                    arrayList.add(0, Integer.valueOf(resDrawable("menu_premium_clock")));
 
                                 } catch (Exception e) {
 
@@ -15531,7 +16172,7 @@ private void go() throws Exception {
 
                                 try {
 
-                                    arrayList.add(0, Integer.valueOf(R.drawable.msg_markread));
+                                    arrayList.add(0, Integer.valueOf(resDrawable("msg_markread")));
 
                                 } catch (Throwable e2) {
 
@@ -15549,13 +16190,13 @@ private void go() throws Exception {
 
                                     arrayList3.add(Integer.valueOf(2));
 
-                                    arrayList.add(Integer.valueOf(R.drawable.msg_forward));
+                                    arrayList.add(Integer.valueOf(resDrawable("msg_forward")));
 
                                     arrayList2.add(Main.tr("Сохранить в галерею", "Save to gallery"));
 
                                     arrayList3.add(Integer.valueOf(4));
 
-                                    arrayList.add(Integer.valueOf(R.drawable.msg_gallery));
+                                    arrayList.add(Integer.valueOf(resDrawable("msg_gallery")));
 
                                 } catch (Throwable ignored) {}
 
@@ -15916,19 +16557,19 @@ private void go() throws Exception {
 
                 try {
 
-                    i = R.drawable.class.getField("msg_send").getInt(null);
+                    i = CLS_R_DRAWABLE.getField("msg_send").getInt(null);
 
                 } catch (Exception e) {
 
                     try {
 
-                        i = R.drawable.class.getField("msg_plugins").getInt(null);
+                        i = CLS_R_DRAWABLE.getField("msg_plugins").getInt(null);
 
                     } catch (Exception e2) {
 
                         try {
 
-                            i = R.drawable.class.getField("msg_fave").getInt(null);
+                            i = CLS_R_DRAWABLE.getField("msg_fave").getInt(null);
 
                         } catch (Exception e3) {
 
@@ -16292,7 +16933,7 @@ private void go() throws Exception {
 
                                                     try {
 
-                                                        Object user = MessagesController.getInstance(UserConfig.selectedAccount).getUser(Long.valueOf(senderId));
+                                                        Object user = getUserCompat(MessagesController.getInstance(UserConfig.selectedAccount), senderId);
 
                                                         if (user != null) {
 
@@ -16382,41 +17023,26 @@ private void go() throws Exception {
 
                                                     for (Object entObj : (ArrayList) existingEntities) {
 
-                                                        if (entObj instanceof TLRPC.MessageEntity) {
-
-                                                            TLRPC.MessageEntity origEnt = (TLRPC.MessageEntity) entObj;
+                                                        if (isInst(entObj, CLS_MESSAGE_ENTITY)) {
 
                                                             try {
-
-                                                                SerializedData sd = new SerializedData(origEnt.getObjectSize());
-
-                                                                origEnt.serializeToStream(sd);
-
+                                                                TLObject origTl = (TLObject) entObj;
+                                                                SerializedData sd = new SerializedData(origTl.getObjectSize());
+                                                                origTl.serializeToStream(sd);
                                                                 byte[] raw = sd.toByteArray();
-
                                                                 sd.cleanup();
-
                                                                 SerializedData rd = new SerializedData(raw);
-
-                                                                TLRPC.MessageEntity cloned = TLRPC.MessageEntity.TLdeserialize(rd, rd.readInt32(false), false);
-
+                                                                Object cloned = deserializeEntCompat(rd, rd.readInt32(false));
                                                                 rd.cleanup();
-
                                                                 if (cloned != null) {
-
-                                                                    cloned.offset += shift;
-
+                                                                    sf(cloned, "offset", Integer.valueOf(gi(cloned, "offset", 0) + shift));
                                                                     entities.add(cloned);
-
                                                                     continue;
-
                                                                 }
-
                                                             } catch (Throwable ignored) {}
 
-                                                            origEnt.offset += shift;
-
-                                                            entities.add(origEnt);
+                                                            sf(entObj, "offset", Integer.valueOf(gi(entObj, "offset", 0) + shift));
+                                                            entities.add(entObj);
 
                                                         } else if (entObj != null) {
 
@@ -16464,7 +17090,7 @@ private void go() throws Exception {
 
                                                         for (int ei = 0; ei < ents.size(); ei++) {
 
-                                                            if (ents.get(ei) instanceof TLRPC.TL_messageEntityCustomEmoji) {
+                                                            if (isInst(ents.get(ei), CLS_ENTITY_CUSTOM_EMOJI)) {
 
                                                                 hasCe = true;
 
@@ -16488,24 +17114,17 @@ private void go() throws Exception {
 
                                                                     int acc = UserConfig.selectedAccount;
 
-                                                                    TLRPC.ChatFull cf = MessagesController.getInstance(acc).getChatFull(-peerVal);
-
-                                                                    if (cf != null && cf.emojiset != null) {
-
-                                                                        TLRPC.TL_messages_stickerSet ss = org.telegram.messenger.MediaDataController.getInstance(acc).getGroupStickerSetById(cf.emojiset);
-
-                                                                        if (ss != null && ss.documents != null) {
-
-                                                                            for (int di = 0; di < ss.documents.size(); di++) {
-
-                                                                                TLRPC.Document d = ss.documents.get(di);
-
-                                                                                if (d != null) gids.add(Long.valueOf(d.id));
-
+                                                                    Object cf = getChatFullCompat(MessagesController.getInstance(acc), -peerVal);
+                                                                    Object emojiSet = cf != null ? gf(cf, "emojiset") : null;
+                                                                    if (emojiSet != null) {
+                                                                        Object ss = getGroupStickerSetCompat(acc, emojiSet);
+                                                                        ArrayList<Object> docs = ss != null ? gList(ss, "documents") : null;
+                                                                        if (docs != null) {
+                                                                            for (int di = 0; di < docs.size(); di++) {
+                                                                                Object d = docs.get(di);
+                                                                                if (d != null) gids.add(Long.valueOf(gl(d, "id", 0L)));
                                                                             }
-
                                                                         }
-
                                                                     }
 
                                                                 }
@@ -16516,24 +17135,17 @@ private void go() throws Exception {
 
                                                                 Object eItem = ents.get(ei);
 
-                                                                if (eItem instanceof TLRPC.TL_messageEntityCustomEmoji) {
-
-                                                                    TLRPC.TL_messageEntityCustomEmoji ce = (TLRPC.TL_messageEntityCustomEmoji) eItem;
-
-                                                                    if (!gids.contains(Long.valueOf(ce.document_id))) {
-
-                                                                        TLRPC.TL_messageEntityTextUrl ue = new TLRPC.TL_messageEntityTextUrl();
-
-                                                                        ue.offset = ce.offset;
-
-                                                                        ue.length = ce.length;
-
-                                                                        ue.url = "tg://emoji?id=" + ce.document_id;
-
-                                                                        ents.set(ei, ue);
-
+                                                                if (isInst(eItem, CLS_ENTITY_CUSTOM_EMOJI)) {
+                                                                    long docId = gl(eItem, "document_id", 0L);
+                                                                    if (!gids.contains(Long.valueOf(docId))) {
+                                                                        Object ue = newInst(CLS_ENTITY_TEXT_URL);
+                                                                        if (ue != null) {
+                                                                            sf(ue, "offset", Integer.valueOf(gi(eItem, "offset", 0)));
+                                                                            sf(ue, "length", Integer.valueOf(gi(eItem, "length", 0)));
+                                                                            sf(ue, "url", "tg://emoji?id=" + docId);
+                                                                            ents.set(ei, ue);
+                                                                        }
                                                                     }
-
                                                                 }
 
                                                             }
@@ -16752,9 +17364,9 @@ private void go() throws Exception {
 
                 Object gf = Main.gf(obj, "peer");
 
-                if (gf instanceof TLRPC.Peer) {
+                if (isInst(gf, CLS_PEER)) {
 
-                    return Main.peer2did((TLRPC.Peer) gf);
+                    return Main.peer2did(gf);
 
                 }
 
@@ -17074,15 +17686,15 @@ private void go() throws Exception {
 
                             Object result = methodHookParam.getResult();
 
-                            if (!(result instanceof TLRPC.User)) {
+                            if (!isInst(result, CLS_USER)) {
 
                                 return;
 
                             }
 
-                            TLRPC.User u = (TLRPC.User) result;
+                            Object u = result;
 
-                            if (u.premium) {
+                            if (gb(u, "premium", false)) {
 
                                 return;
 
@@ -17090,7 +17702,7 @@ private void go() throws Exception {
 
                             UserConfig uc = (UserConfig) methodHookParam.thisObject;
 
-                            if (uc != null && u.id == uc.getClientUserId()) {
+                            if (uc != null && gl(u, "id", 0L) == uc.getClientUserId()) {
 
                                 Main.setPremium(u, true);
 
@@ -17110,7 +17722,7 @@ private void go() throws Exception {
 
             try {
 
-                this.hooks.add(XposedBridge.hookMethod(UserConfig.class.getDeclaredMethod("setCurrentUser", Class.forName("org.telegram.tgnet.TLRPC$User")), new XC_MethodHook() {
+                this.hooks.add(XposedBridge.hookMethod(UserConfig.class.getDeclaredMethod("setCurrentUser", CLS_USER), new XC_MethodHook() {
 
                     public void beforeHookedMethod(XC_MethodHook.MethodHookParam methodHookParam) {
 
@@ -17124,15 +17736,15 @@ private void go() throws Exception {
 
                             Object obj = methodHookParam.args[0];
 
-                            if (!(obj instanceof TLRPC.User)) {
+                            if (!isInst(obj, CLS_USER)) {
 
                                 return;
 
                             }
 
-                            TLRPC.User u = (TLRPC.User) obj;
+                            Object u = obj;
 
-                            if (u.premium) {
+                            if (gb(u, "premium", false)) {
 
                                 return;
 
@@ -17140,7 +17752,7 @@ private void go() throws Exception {
 
                             UserConfig uc = (UserConfig) methodHookParam.thisObject;
 
-                            if (uc != null && u.id == uc.getClientUserId()) {
+                            if (uc != null && gl(u, "id", 0L) == uc.getClientUserId()) {
 
                                 Main.setPremium(u, true);
 
@@ -17178,15 +17790,15 @@ private void go() throws Exception {
 
                                     Object obj = methodHookParam.args[0];
 
-                                    if (!(obj instanceof TLRPC.User)) {
+                                    if (!isInst(obj, CLS_USER)) {
 
                                         return;
 
                                     }
 
-                                    TLRPC.User u = (TLRPC.User) obj;
+                                    Object u = obj;
 
-                                    if (u.premium) {
+                                    if (gb(u, "premium", false)) {
 
                                         return;
 
@@ -17194,7 +17806,7 @@ private void go() throws Exception {
 
                                     MessagesController mc = (MessagesController) methodHookParam.thisObject;
 
-                                    if (mc != null && u.id == mc.getUserConfig().getClientUserId()) {
+                                    if (mc != null && gl(u, "id", 0L) == mc.getUserConfig().getClientUserId()) {
 
                                         Main.setPremium(u, true);
 
@@ -17530,32 +18142,33 @@ private void go() throws Exception {
                                 if (!Main.cfg.b("save_last_online", false)) {
                                     return;
                                 }
-                                if (methodHookParam.args == null || methodHookParam.args.length < 2 || !(methodHookParam.args[1] instanceof TLRPC.User)) {
+                                if (methodHookParam.args == null || methodHookParam.args.length < 2 || !isInst(methodHookParam.args[1], CLS_USER)) {
                                     return;
                                 }
-                                TLRPC.User user = (TLRPC.User) methodHookParam.args[1];
-                                if (user == null || user.status == null) {
+                                Object user = methodHookParam.args[1];
+                                Object st = user != null ? gf(user, "status") : null;
+                                if (user == null || st == null) {
                                     return;
                                 }
-                                boolean isHidden = (user.status instanceof TLRPC.TL_userStatusRecently)
-                                        || (user.status instanceof TLRPC.TL_userStatusLastWeek)
-                                        || (user.status instanceof TLRPC.TL_userStatusLastMonth)
-                                        || (user.status instanceof TLRPC.TL_userStatusEmpty);
+                                boolean isHidden = isInst(st, CLS_STATUS_RECENTLY)
+                                        || isInst(st, CLS_STATUS_LAST_WEEK)
+                                        || isInst(st, CLS_STATUS_LAST_MONTH)
+                                        || isInst(st, CLS_STATUS_EMPTY);
                                 if (!isHidden) {
                                     return;
                                 }
-                                Long ts = presenceLastSeen.get(Long.valueOf(user.id));
+                                Long ts = presenceLastSeen.get(Long.valueOf(gl(user, "id", 0L)));
                                 if (ts == null || ts.longValue() <= 0) {
                                     return;
                                 }
-                                lastOnlineSwap.set(user.status);
+                                lastOnlineSwap.set(st);
                                 int timeSec = (int) (ts.longValue() > 10000000000L ? (ts.longValue() / 1000L) : ts.longValue());
-                                TLRPC.TL_userStatusOffline exact = new TLRPC.TL_userStatusOffline();
-                                exact.expires = timeSec;
-                                try {
-                                    Main.sf(exact, "was_online", Integer.valueOf(timeSec));
-                                } catch (Throwable ignored) {}
-                                user.status = exact;
+                                Object exact = newInst(CLS_STATUS_OFFLINE);
+                                if (exact != null) {
+                                    sf(exact, "expires", Integer.valueOf(timeSec));
+                                    try { Main.sf(exact, "was_online", Integer.valueOf(timeSec)); } catch (Throwable ignored) {}
+                                    sf(user, "status", exact);
+                                }
                             } catch (Throwable t) {}
                         }
 
@@ -17565,10 +18178,10 @@ private void go() throws Exception {
                                 Object orig = lastOnlineSwap.get();
                                 if (orig != null) {
                                     lastOnlineSwap.remove();
-                                    if (methodHookParam.args != null && methodHookParam.args.length >= 2 && (methodHookParam.args[1] instanceof TLRPC.User)) {
-                                        TLRPC.User user = (TLRPC.User) methodHookParam.args[1];
+                                    if (methodHookParam.args != null && methodHookParam.args.length >= 2 && isInst(methodHookParam.args[1], CLS_USER)) {
+                                        Object user = methodHookParam.args[1];
                                         if (user != null) {
-                                            user.status = (TLRPC.UserStatus) orig;
+                                            sf(user, "status", orig);
                                         }
                                     }
                                     Object res = methodHookParam.getResult();
@@ -17579,15 +18192,15 @@ private void go() throws Exception {
                                         }
                                     }
                                 }
-                                if (Main.cfg.isGhost() && methodHookParam.args != null && methodHookParam.args.length >= 2 && (methodHookParam.args[1] instanceof TLRPC.User)) {
-                                    TLRPC.User user = (TLRPC.User) methodHookParam.args[1];
+                                if (Main.cfg.isGhost() && methodHookParam.args != null && methodHookParam.args.length >= 2 && isInst(methodHookParam.args[1], CLS_USER)) {
+                                    Object user = methodHookParam.args[1];
                                     int acc = (methodHookParam.args[0] instanceof Integer) ? ((Integer) methodHookParam.args[0]).intValue() : UserConfig.selectedAccount;
-                                    if (user.id == UserConfig.getInstance(acc).getClientUserId()) {
+                                    if (gl(user, "id", 0L) == UserConfig.getInstance(acc).getClientUserId()) {
                                         Object res = methodHookParam.getResult();
                                         if (res != null) {
                                             String onlineStr = "Online";
                                             try {
-                                                onlineStr = LocaleController.getString("Online", R.string.Online);
+                                                onlineStr = getStrCompat("Online", "Online");
                                             } catch (Throwable ignored) {}
                                             if (res.toString().equals(onlineStr)) {
                                                 methodHookParam.setResult(Main.tr("оффлайн", "offline"));
@@ -17703,15 +18316,17 @@ private void go() throws Exception {
                                     long nowMs = System.currentTimeMillis();
                                     if (nowMs - ownStatusLastReq > 5000L) {
                                         ownStatusLastReq = nowMs;
-                                        TLRPC.User me = UserConfig.getInstance(acc).getCurrentUser();
+                                        Object me = getCurrentUserCompat(UserConfig.getInstance(acc));
                                         MessagesController mc = MessagesController.getInstance(acc);
-                                        TLRPC.InputUser iu = (me != null && mc != null) ? mc.getInputUser(me) : null;
+                                        Object iu = (me != null && mc != null) ? getInputUserCompat(mc, me) : null;
                                         if (iu != null) {
-                                            TLRPC.TL_users_getUsers req = new TLRPC.TL_users_getUsers();
-                                            req.id.add(iu);
-                                            ConnectionsManager.getInstance(acc).sendRequest(req, new RequestDelegate() {
+                                            Object req = newInst(CLS_REQ_USERS_GET_USERS);
+                                            ArrayList<Object> ids = gList(req, "id");
+                                            if (ids == null) { ids = new ArrayList<>(); sf(req, "id", ids); }
+                                            ids.add(iu);
+                                            sendReqCompat(ConnectionsManager.getInstance(acc), req, new RespCb() {
                                                 @Override
-                                                public void run(final TLObject response, final TLRPC.TL_error error) {
+                                                public void run(final Object response, final Object error) {
                                                     Main.ui(new Runnable() {
                                                         @Override
                                                         public void run() {
@@ -17720,14 +18335,13 @@ private void go() throws Exception {
                                                                 Object objs = response != null ? Main.gf(response, "objects") : null;
                                                                 if (objs instanceof ArrayList && !((ArrayList) objs).isEmpty()) {
                                                                     Object first = ((ArrayList) objs).get(0);
-                                                                    if (first instanceof TLRPC.User) {
-                                                                        TLRPC.User srvMe = (TLRPC.User) first;
-                                                                        TLRPC.UserStatus st = srvMe.status;
-                                                                        if (st instanceof TLRPC.TL_userStatusOnline) {
-                                                                            String fmt = LocaleController.formatUserStatus(acc, srvMe);
+                                                                    if (isInst(first, CLS_USER)) {
+                                                                        Object st = gf(first, "status");
+                                                                        if (isInst(st, CLS_STATUS_ONLINE)) {
+                                                                            String fmt = formatUserStatusCompat(acc, first);
                                                                             if (fmt != null) txt = fmt;
-                                                                        } else if (st != null && st.expires > 0) {
-                                                                            String fmt = LocaleController.formatDateTime(st.expires, true);
+                                                                        } else if (st != null && gi(st, "expires", 0) > 0) {
+                                                                            String fmt = LocaleController.formatDateTime(gi(st, "expires", 0), true);
                                                                             if (fmt != null) txt = fmt;
                                                                         }
                                                                     }
@@ -17898,8 +18512,8 @@ private void go() throws Exception {
                                     MessagesController mc = (param.thisObject instanceof MessagesController)
                                             ? (MessagesController) param.thisObject
                                             : MessagesController.getInstance(UserConfig.selectedAccount);
-                                    TLRPC.Chat chat = mc != null ? mc.getChat(Long.valueOf(-did)) : null;
-                                    if (chat != null && ChatObject.isChannel(chat) && !chat.megagroup) {
+                                    Object chat = mc != null ? getChatCompat(mc, -did) : null;
+                                    if (chat != null && chatIsChannel(chat) && !gb(chat, "megagroup", false)) {
                                         key = "local_read_channels";
                                         fallbackKey = "local_read_channel";
                                     }

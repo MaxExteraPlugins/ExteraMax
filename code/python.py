@@ -32,7 +32,6 @@ from org.telegram.messenger import (ApplicationLoader, MessageObject,
                                      AccountInstance, FileLoader, ImageLocation,
                                      VideoEditedInfo)
 from org.telegram.tgnet import TLRPC, TLObject, ConnectionsManager, NativeByteBuffer
-from org.telegram.tgnet.tl import TL_account
 from org.telegram.ui.ActionBar import Theme, AlertDialog
 from org.telegram.ui.Cells import ChatMessageCell
 from org.telegram.ui import ChatActivity, LaunchActivity
@@ -59,7 +58,7 @@ __id__ = "ExteraMax"
 __name__ = "ExteraMax"
 __description__ = "[EN]: Updated version of the «re:extera» plugin («ghost» mode, spy features, message filters, and much more).\n\n[RU]: Обновленная версия плагина «re:extera» (режим «призрака», функции шпиона, фильтры сообщений и многое другое)."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.6.23"
+__version__ = "1.6.27"
 __icon__ = "MaxExteraPluginsStickers/30"
 __min_version__ = "13.1.1"
 __app_version__ = ">=12.8.1"
@@ -68,6 +67,66 @@ __sdk_version__ = ">=1.4.3.3"
 ENTRY_CLASS = "com.maxplugins.sample.Main"
 DEX_BEGIN = "__DEX_BEGIN__"
 DEX_END = "__DEX_END__"
+
+_TL_CLS_CACHE = {}
+
+def _tl_cls(*names):
+    key = names[0]
+    if key in _TL_CLS_CACHE:
+        return _TL_CLS_CACHE[key]
+    for name in names:
+        try:
+            c = jclass(name)
+            if c is not None:
+                _TL_CLS_CACHE[key] = c
+                return c
+        except Exception:
+            pass
+        try:
+            c = find_class(name)
+            if c is not None:
+                _TL_CLS_CACHE[key] = c
+                return c
+        except Exception:
+            pass
+    _TL_CLS_CACHE[key] = None
+    return None
+
+def _tl_new(*names):
+    c = _tl_cls(*names)
+    if c is None:
+        return None
+    try:
+        return c()
+    except Exception:
+        try:
+            return c.getDeclaredConstructor().newInstance()
+        except Exception:
+            return None
+
+def _tl_is(obj, *names):
+    if obj is None:
+        return False
+    c = _tl_cls(*names)
+    if c is None:
+        return False
+    try:
+        return isinstance(obj, c)
+    except Exception:
+        try:
+            return bool(c.isInstance(obj))
+        except Exception:
+            return False
+
+def _tl_find_cls(*names):
+    for name in names:
+        try:
+            c = find_class(name)
+            if c is not None:
+                return c
+        except Exception:
+            pass
+    return None
 PREFS_NAME = "exteramax_prefs"
 PRESENCE_KEY = "presence_data"
 PREMIUM_CACHE_KEY = "premium_cache"
@@ -209,6 +268,20 @@ READ_REQS = frozenset(["TL_messages_readHistory", "TL_messages_readEncryptedHist
              "TL_channels_readHistory", "TL_channels_readMessageContents",
              "TL_messages_markDialogUnread"])
 TYPING_REQS = frozenset(["TL_messages_setTyping", "TL_messages_setEncryptedTyping"])
+_TLGEN_HOOK_MAP = {
+    "TL_stories_incrementStoryViews": "TLMethod_stories_incrementStoryViews",
+    "TL_stories_readStories": "TLMethod_stories_readStories",
+    "TL_updateEditMessage": "TLGen_Update_updateEditMessage",
+    "TL_updateEditChannelMessage": "TLGen_Update_updateEditChannelMessage",
+}
+_TLGEN_HOOK_REV = {v: k for k, v in _TLGEN_HOOK_MAP.items()}
+_HAS_TLGEN_HOOKS = _tl_cls("org.telegram.tlgen.TLMethod_stories_readStories") is not None
+
+def _hook_name(name):
+    if _HAS_TLGEN_HOOKS and name in _TLGEN_HOOK_MAP:
+        return _TLGEN_HOOK_MAP[name]
+    return name
+
 STORIES_REQS = frozenset(["TL_stories_readStories", "TL_stories_incrementStoryViews"])
 SEND_REQS = frozenset(["TL_messages_sendMessage", "TL_messages_sendMedia",
              "TL_messages_sendMultiMedia", "TL_messages_forwardMessages"])
@@ -1304,11 +1377,11 @@ def _peer_did(msg):
             pass
     try:
         p = msg.peer_id
-        if isinstance(p, TLRPC.TL_peerUser):
+        if _tl_is(p, "org.telegram.tlgen.TLGen_Peer_peerUser", "org.telegram.tgnet.TLRPC$TL_peerUser"):
             return int(p.user_id)
-        if isinstance(p, TLRPC.TL_peerChat):
+        if _tl_is(p, "org.telegram.tlgen.TLGen_Peer_peerChat", "org.telegram.tgnet.TLRPC$TL_peerChat"):
             return -int(p.chat_id)
-        if isinstance(p, TLRPC.TL_peerChannel):
+        if _tl_is(p, "org.telegram.tlgen.TLGen_Peer_peerChannel", "org.telegram.tgnet.TLRPC$TL_peerChannel"):
             return -int(p.channel_id)
     except Exception:
         pass
@@ -3360,7 +3433,7 @@ class AuthorChannelHelper:
             mc = MessagesController.getInstance(acc)
             if not mc:
                 return
-            req = TLRPC.TL_contacts_resolveUsername()
+            req = _tl_new("org.telegram.tlgen.TLMethod_contacts_resolveUsername", "org.telegram.tgnet.TLRPC$TL_contacts_resolveUsername")
             req.username = clean_user
             helper_ref = self
             def _on_resolved(response, error):
@@ -4212,11 +4285,11 @@ class MaxReExteraPlugin(BasePlugin):
             ids = ArrayList()
             ids.add(jint(mid))
             if is_channel:
-                rq = TLRPC.TL_channels_readMessageContents()
+                rq = _tl_new("org.telegram.tlgen.TLMethod_channels_readMessageContents", "org.telegram.tgnet.TLRPC$TL_channels_readMessageContents")
                 rq.channel = MessagesController.getInputChannel(mc.getChat(jlong(-did)))
                 rq.id = ids
             else:
-                rq = TLRPC.TL_messages_readMessageContents()
+                rq = _tl_new("org.telegram.tlgen.TLMethod_messages_readMessageContents", "org.telegram.tgnet.TLRPC$TL_messages_readMessageContents")
                 rq.id = ids
             send_request(rq, RequestCallback(_cb))
         except Exception as e:
@@ -4252,12 +4325,12 @@ class MaxReExteraPlugin(BasePlugin):
                 if err:
                     log(f"[MAX] sendRead err: {err}")
             if is_channel:
-                rq = TLRPC.TL_channels_readHistory()
+                rq = _tl_new("org.telegram.tlgen.TLMethod_channels_readHistory", "org.telegram.tgnet.TLRPC$TL_channels_readHistory")
                 rq.channel = MessagesController.getInputChannel(mc.getChat(jlong(-did)))
                 rq.max_id = mid
                 send_request(rq, RequestCallback(_cb))
             else:
-                rq = TLRPC.TL_messages_readHistory()
+                rq = _tl_new("org.telegram.tlgen.TLMethod_messages_readHistory", "org.telegram.tgnet.TLRPC$TL_messages_readHistory", "org.telegram.tgnet.tl.TL_messages$TL_messages_readHistory")
                 rq.peer = mc.getInputPeer(jlong(did))
                 rq.max_id = mid
                 send_request(rq, RequestCallback(_cb))
@@ -4286,7 +4359,7 @@ class MaxReExteraPlugin(BasePlugin):
 
     def sendOffline(self):
         try:
-            req = TL_account.updateStatus()
+            req = _tl_new("org.telegram.tlgen.TLMethod_account_updateStatus", "org.telegram.tgnet.tl.TL_account$updateStatus")
             req.offline = True
             send_request(req, lambda r, e: None)
             self._last_offline_push = _time.time()
@@ -4493,12 +4566,12 @@ class MaxReExteraPlugin(BasePlugin):
         cur = getattr(self, "_registered_req_hooks", set())
         for h in wanted - cur:
             try:
-                self.add_hook(h)
+                self.add_hook(_hook_name(h))
             except Exception as e:
                 log(f"[MAX] hook +{h}: {e}")
         for h in cur - wanted:
             try:
-                self.remove_hook(h)
+                self.remove_hook(_hook_name(h))
             except Exception as e:
                 log(f"[MAX] hook -{h}: {e}")
         self._registered_req_hooks = set(wanted)
@@ -5875,7 +5948,7 @@ class MaxReExteraPlugin(BasePlugin):
                 except Exception:
                     pass
         MOC = find_class("org.telegram.messenger.MessageObject")
-        CC = find_class("org.telegram.tgnet.TLRPC$Chat")
+        CC = _tl_find_cls("org.telegram.tlgen.TLGen_Chat", "org.telegram.tgnet.TLRPC$Chat")
         m = MOC.getClass().getDeclaredMethod("canDeleteMessage", Boolean.TYPE, CC)
         m.setAccessible(True)
         u = self.hook_method(m, H())
@@ -6239,7 +6312,7 @@ class MaxReExteraPlugin(BasePlugin):
                                         pass
                                     new_ents.add(bq)
                                     mn = TLRPC.TL_inputMessageEntityMentionName()
-                                    iu = TLRPC.TL_inputUser()
+                                    iu = _tl_new("org.telegram.tlgen.TLGen_InputUser_inputUser", "org.telegram.tgnet.TLRPC$TL_inputUser")
                                     iu.user_id = sender.id
                                     iu.access_hash = sender.access_hash
                                     mn.user_id = iu
@@ -6500,7 +6573,7 @@ class MaxReExteraPlugin(BasePlugin):
                     iu = mc.getInputUser(me)
                     if iu is None:
                         return False
-                    rtw = TLRPC.TL_users_getUsers()
+                    rtw = _tl_new("org.telegram.tlgen.TLMethod_users_getUsers", "org.telegram.tgnet.TLRPC$TL_users_getUsers")
                     rtw.id.add(iu)
                     send_request(rtw, RequestCallback(
                         lambda r, e, v=views: self._own_status_text_server(r, e, v)))
@@ -6921,7 +6994,7 @@ class MaxReExteraPlugin(BasePlugin):
             if any(x in mn for x in ["Geo", "Venue"]):
                 smh.sendMessage(SMP.of(media, jlong(peer), reply_top, reply_top, None, None, bool(notify), int(schedule_date), 0))
             elif "Contact" in mn:
-                u = TLRPC.TL_user()
+                u = _tl_new("org.telegram.tlgen.TLGen_User_user", "org.telegram.tgnet.TLRPC$TL_user")
                 u.id = int(getattr(media, "user_id", 0))
                 u.first_name = str(getattr(media, "first_name", "") or "")
                 u.last_name = str(getattr(media, "last_name", "") or "")
@@ -7715,7 +7788,7 @@ class MaxReExteraPlugin(BasePlugin):
                 except Exception:
                     pass
 
-            UC_cls0 = find_class("org.telegram.tgnet.TLRPC$User")
+            UC_cls0 = _tl_find_cls("org.telegram.tlgen.TLGen_User", "org.telegram.tgnet.TLRPC$User")
             class SetCurrentUserHook(MethodHook):
                 def before_hooked_method(self, param):
                     if not plugin._gs("fake_premium", False):
@@ -8120,6 +8193,7 @@ class MaxReExteraPlugin(BasePlugin):
         return HookResult(strategy=HookStrategy.MODIFY, params=params)
 
     def on_update_hook(self, update_name, account, update):
+        update_name = _TLGEN_HOOK_REV.get(update_name, update_name)
         if update_name in PRESENCE_UPD and (self._gs("save_last_online", False) or self._gs("presence_track", False)):
             try:
                 self._presence_on_update(update_name, account, update)
@@ -8175,6 +8249,7 @@ class MaxReExteraPlugin(BasePlugin):
         return HookResult()
 
     def pre_request_hook(self, request_name, account, request):
+        request_name = _TLGEN_HOOK_REV.get(request_name, request_name)
         if request_name in ("TL_messages_readMessageContents", "TL_channels_readMessageContents"):
             try:
                 ids = list(request.id) if hasattr(request, "id") and request.id else []
@@ -9258,7 +9333,7 @@ class MaxReExteraPlugin(BasePlugin):
                 plugin._save_read_whitelist()
                 BulletinHelper.show_info(L.g("added"))
                 return
-            req = TLRPC.TL_contacts_resolveUsername()
+            req = _tl_new("org.telegram.tlgen.TLMethod_contacts_resolveUsername", "org.telegram.tgnet.TLRPC$TL_contacts_resolveUsername")
             req.username = v
             def done(resp, err):
                 try:
@@ -9342,7 +9417,7 @@ class MaxReExteraPlugin(BasePlugin):
             if not st:
                 return True
             name = str(st.getClass().getSimpleName())
-            return name in ("TL_userStatusEmpty", "TL_userStatusRecently", "TL_userStatusLastWeek", "TL_userStatusLastMonth")
+            return name.lower().endswith(("userstatusempty", "userstatusrecently", "userstatuslastweek", "userstatuslastmonth"))
         except Exception:
             return False
 
@@ -9355,8 +9430,11 @@ class MaxReExteraPlugin(BasePlugin):
             current = _int(getattr(getattr(user, "status", None), "was_online", 0))
             if current >= int(ts):
                 return
-            status = TLRPC.TL_userStatusOffline()
-            status.was_online = int(ts)
+            status = _tl_new("org.telegram.tlgen.TLGen_UserStatus_userStatusOffline", "org.telegram.tgnet.TLRPC$TL_userStatusOffline")
+            try:
+                status.was_online = int(ts)
+            except Exception:
+                pass
             status.expires = int(ts)
             user.status = status
             NotificationCenter.getInstance(acc).postNotificationName(NotificationCenter.updateInterfaces, Integer(4))
@@ -9427,7 +9505,7 @@ class MaxReExteraPlugin(BasePlugin):
                 expires = _int(getattr(status, "expires", 0))
                 was_online = _int(getattr(status, "was_online", 0))
                 now = self._presence_now()
-                if st_name == "TL_userStatusOnline" or (expires > now and was_online <= 0):
+                if st_name.lower().endswith("userstatusonline") or (expires > now and was_online <= 0):
                     ev_date = now
                     via = "online"
                 elif was_online > 0:
@@ -9615,7 +9693,7 @@ class MaxReExteraPlugin(BasePlugin):
                 plugin._presence_dirty = True
                 BulletinHelper.show_info(L.g("added"))
                 return
-            req = TLRPC.TL_contacts_resolveUsername()
+            req = _tl_new("org.telegram.tlgen.TLMethod_contacts_resolveUsername", "org.telegram.tgnet.TLRPC$TL_contacts_resolveUsername")
             req.username = v
             def done(resp, err):
                 try:
@@ -10159,7 +10237,7 @@ class MaxReExteraPlugin(BasePlugin):
                     m1.message = L.g("del_prev_reply")
                     m1.out = True
                     m1.id = 2
-                    pu = TLRPC.TL_peerUser()
+                    pu = _tl_new("org.telegram.tlgen.TLGen_Peer_peerUser", "org.telegram.tgnet.TLRPC$TL_peerUser")
                     pu.user_id = my_id
                     m1.from_id = pu
                     mo1 = MessageObject(acc, m1, True, False)
@@ -10168,7 +10246,7 @@ class MaxReExteraPlugin(BasePlugin):
                     m2.date = int(_time.time())
                     m2.dialog_id = -999999999
                     m2.flags = 0x10b
-                    pu2 = TLRPC.TL_peerUser()
+                    pu2 = _tl_new("org.telegram.tlgen.TLGen_Peer_peerUser", "org.telegram.tgnet.TLRPC$TL_peerUser")
                     pu2.user_id = my_id
                     m2.from_id = pu2
                     m2.id = 1
@@ -10177,7 +10255,7 @@ class MaxReExteraPlugin(BasePlugin):
                     rh = TLRPC.TL_messageReplyHeader()
                     rh.reply_to_msg_id = 2
                     m2.reply_to = rh
-                    pu3 = TLRPC.TL_peerUser()
+                    pu3 = _tl_new("org.telegram.tlgen.TLGen_Peer_peerUser", "org.telegram.tgnet.TLRPC$TL_peerUser")
                     pu3.user_id = -999999999
                     m2.peer_id = pu3
                     mo2 = MessageObject(acc, m2, True, False)

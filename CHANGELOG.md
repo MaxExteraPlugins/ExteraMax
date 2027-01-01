@@ -1,3 +1,18 @@
+## v1.6.27
+• исправлено определение скрытого и онлайн-статуса (`TLGen_UserStatus_*`) в трекере присутствия на 13.5.0
+
+## v1.6.26
+• убраны предупреждения `Deprecated event hook` на exteraGram 13.5.0 (`TLMethod_stories_*`, `TLGen_Update_updateEdit*`) с сохранением совместимости со старыми версиями
+
+## v1.6.25
+• Исправлены потенциальные `NoSuchMethodError` / `NoSuchFieldError` при запуске сборки с `12.10.6` на exteraGram / AyuGram 13.5.0: прямые вызовы `getChat`, `getUser`, `getChatFull`, `getCurrentUser`, `getCurrentChat`, `generateLayout` и прямые обращения к `messageOwner.action` / `messageOwner.from_id` переведены на рефлексию
+
+## v1.6.24
+• Полная совместимость с exteraGram 13.5.0 и AyuGram 13.5.0 при сохранении работы на старых версиях (12.10.6–13.4.6)
+• Добавлена кросс-версионная прослойка для мигрировавших TL-классов (org.telegram.tlgen.* / org.telegram.tgnet.*), RPC-запросов (TLMethod<?>, InputMessageID для getMessages) и ресурсов R.drawable / R.string
+• Поддержка изменения типа MessageObject.contentType (int → ChatItemType) при отображении заголовков и разделителей дат
+• Обновлены перехваты редактирований, прочтения истории, статусов и трекера активности под классы 13.5.0
+
 ## v1.6.23
 • обновлена минимальная поддерживаемая версия до 13.1.1
 • ссылки автора и кнопка исходного кода теперь встроены в плагин без фоновой загрузки из сети
